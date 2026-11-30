@@ -1,15 +1,67 @@
 {
-  "commit": "9bc003e27b15325a308a8b9fd15ec6732a4c73f0",
+  "commit": "b7efdadeb48ec2717a9fcac56297de9be6aaf974",
   "date": "2026-11-30",
-  "digest": "",
-  "finished_at": "2026-11-30T07:40:38Z",
-  "operation": "",
-  "outcome": "noop",
+  "digest": "sha256:bc18050199e3c2800645d4f39f1b87c289edd3716dac682cb37530c6b4422f10",
+  "earlier": [
+    {
+      "commit": "9bc003e27b15325a308a8b9fd15ec6732a4c73f0",
+      "date": "2026-11-30",
+      "digest": "",
+      "finished_at": "2026-11-30T07:40:38Z",
+      "operation": "",
+      "outcome": "noop",
+      "previous": "b7124b07dc309174c9239389559ae25af49f0596",
+      "reason": "lkgr names 9bc003e27b15, which an earlier canary held; waiting for lkgr to move",
+      "repo": "xo-space",
+      "run_url": "https://github.com/quirq-ai/release/actions/runs/46375449266",
+      "schema": "qq-canary-run/1",
+      "stages": [],
+      "started_at": "2026-11-30T07:40:38Z"
+    }
+  ],
+  "finished_at": "2026-11-30T19:37:34Z",
+  "operation": "bf171727e32977ec8d457be95e712517",
+  "outcome": "shipped",
   "previous": "b7124b07dc309174c9239389559ae25af49f0596",
-  "reason": "lkgr names 9bc003e27b15, which an earlier canary held; waiting for lkgr to move",
+  "reason": "shipped b7efdadeb48e sha256:bc18050199e3c2800645d4f39f1b87c289edd3716dac682cb37530c6b4422f10",
   "repo": "xo-space",
-  "run_url": "https://github.com/quirq-ai/release/actions/runs/46375449266",
+  "run_url": "https://github.com/quirq-ai/release/actions/runs/46492237059",
   "schema": "qq-canary-run/1",
-  "stages": [],
-  "started_at": "2026-11-30T07:40:38Z"
+  "stages": [
+    {
+      "detail": "sha256:bc18050199e3c2800645d4f39f1b87c289edd3716dac682cb37530c6b4422f10",
+      "name": "build",
+      "ok": true,
+      "ran": true,
+      "seconds": 23.5
+    },
+    {
+      "detail": "full test suites passed",
+      "name": "verify",
+      "ok": true,
+      "ran": true,
+      "seconds": 755.3
+    },
+    {
+      "detail": "property tests passed with 1000 examples, seed 2801779095",
+      "name": "fuzz-smoke",
+      "ok": true,
+      "ran": true,
+      "seconds": 745.8
+    },
+    {
+      "detail": "1 probe path(s) passed on 1 deployment(s)",
+      "name": "deploy-probe",
+      "ok": true,
+      "ran": true,
+      "seconds": 20.2
+    },
+    {
+      "detail": "channels/canary -> b7efdadeb48e (pushed)",
+      "name": "promote",
+      "ok": true,
+      "seconds": 0
+    }
+  ],
+  "started_at": "2026-11-30T19:37:34Z"
 }
