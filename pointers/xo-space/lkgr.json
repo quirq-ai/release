@@ -1,8 +1,15 @@
 {
-  "commit": "1fa79245b9af1083ea7025a84701a9e1f9cd3cff",
+  "commit": "1d902511201b73f0a1dcd87587945c182107abe3",
   "digest": "",
-  "generation": 20,
+  "generation": 21,
   "history": [
+    {
+      "commit": "1fa79245b9af1083ea7025a84701a9e1f9cd3cff",
+      "digest": "",
+      "generation": 20,
+      "op": "4ab62b350ad9254aaa272301de73e61e",
+      "updated_at": "2026-12-04T19:28:47Z"
+    },
     {
       "commit": "b7efdadeb48ec2717a9fcac56297de9be6aaf974",
       "digest": "",
@@ -138,11 +145,11 @@
     }
   ],
   "mirrored": true,
-  "op": "4ab62b350ad9254aaa272301de73e61e",
-  "pending": "a4e86a97e554cb6cae2260743864cabc",
+  "op": "a4e86a97e554cb6cae2260743864cabc",
+  "pending": "",
   "ref": "lkgr",
   "repo": "xo-space",
   "rolled_back": [],
   "schema": "qq-pointer/1",
-  "updated_at": "2026-12-04T19:28:47Z"
+  "updated_at": "2026-12-07T16:15:28Z"
 }
