@@ -1,0 +1,15 @@
+{
+  "commit": "1d902511201b73f0a1dcd87587945c182107abe3",
+  "date": "2026-12-12",
+  "digest": "",
+  "finished_at": "2026-12-12T02:52:45Z",
+  "operation": "",
+  "outcome": "noop",
+  "previous": "1d902511201b73f0a1dcd87587945c182107abe3",
+  "reason": "lkgr has not moved since the last canary (1d902511201b)",
+  "repo": "xo-space",
+  "run_url": "https://github.com/quirq-ai/release/actions/runs/48921735496",
+  "schema": "qq-canary-run/1",
+  "stages": [],
+  "started_at": "2026-12-12T02:52:45Z"
+}
