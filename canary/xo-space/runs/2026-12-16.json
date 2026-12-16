@@ -1,15 +1,67 @@
 {
-  "commit": "1d902511201b73f0a1dcd87587945c182107abe3",
+  "commit": "66c93482047cb7080e36edf3114c69a76917b4d6",
   "date": "2026-12-16",
-  "digest": "",
-  "finished_at": "2026-12-16T02:19:48Z",
-  "operation": "",
-  "outcome": "noop",
+  "digest": "sha256:58af712d2bf4b91323cd72beabc364aff821990af4785e02e9a6c4b49a0daafd",
+  "earlier": [
+    {
+      "commit": "1d902511201b73f0a1dcd87587945c182107abe3",
+      "date": "2026-12-16",
+      "digest": "",
+      "finished_at": "2026-12-16T02:19:48Z",
+      "operation": "",
+      "outcome": "noop",
+      "previous": "1d902511201b73f0a1dcd87587945c182107abe3",
+      "reason": "lkgr has not moved since the last canary (1d902511201b)",
+      "repo": "xo-space",
+      "run_url": "https://github.com/quirq-ai/release/actions/runs/49700385712",
+      "schema": "qq-canary-run/1",
+      "stages": [],
+      "started_at": "2026-12-16T02:19:48Z"
+    }
+  ],
+  "finished_at": "2026-12-16T17:49:52Z",
+  "operation": "412e9b017d82b9a44023c71e56387ac7",
+  "outcome": "shipped",
   "previous": "1d902511201b73f0a1dcd87587945c182107abe3",
-  "reason": "lkgr has not moved since the last canary (1d902511201b)",
+  "reason": "shipped 66c93482047c sha256:58af712d2bf4b91323cd72beabc364aff821990af4785e02e9a6c4b49a0daafd",
   "repo": "xo-space",
-  "run_url": "https://github.com/quirq-ai/release/actions/runs/49700385712",
+  "run_url": "https://github.com/quirq-ai/release/actions/runs/49856221263",
   "schema": "qq-canary-run/1",
-  "stages": [],
-  "started_at": "2026-12-16T02:19:48Z"
+  "stages": [
+    {
+      "detail": "sha256:58af712d2bf4b91323cd72beabc364aff821990af4785e02e9a6c4b49a0daafd",
+      "name": "build",
+      "ok": true,
+      "ran": true,
+      "seconds": 26.9
+    },
+    {
+      "detail": "full test suites passed",
+      "name": "verify",
+      "ok": true,
+      "ran": true,
+      "seconds": 1035.3
+    },
+    {
+      "detail": "property tests passed with 1000 examples, seed 658946741",
+      "name": "fuzz-smoke",
+      "ok": true,
+      "ran": true,
+      "seconds": 1025.1
+    },
+    {
+      "detail": "1 probe path(s) passed on 1 deployment(s)",
+      "name": "deploy-probe",
+      "ok": true,
+      "ran": true,
+      "seconds": 19.7
+    },
+    {
+      "detail": "channels/canary -> 66c93482047c (pushed)",
+      "name": "promote",
+      "ok": true,
+      "seconds": 0
+    }
+  ],
+  "started_at": "2026-12-16T17:49:52Z"
 }
