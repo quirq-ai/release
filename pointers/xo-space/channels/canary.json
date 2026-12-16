@@ -1,8 +1,15 @@
 {
-  "commit": "1d902511201b73f0a1dcd87587945c182107abe3",
-  "digest": "sha256:5c27f946915a0bd5a5615e9e4e1f4466c78e18c353765b25b105d32e793cc787",
-  "generation": 15,
+  "commit": "66c93482047cb7080e36edf3114c69a76917b4d6",
+  "digest": "sha256:58af712d2bf4b91323cd72beabc364aff821990af4785e02e9a6c4b49a0daafd",
+  "generation": 16,
   "history": [
+    {
+      "commit": "1d902511201b73f0a1dcd87587945c182107abe3",
+      "digest": "sha256:5c27f946915a0bd5a5615e9e4e1f4466c78e18c353765b25b105d32e793cc787",
+      "generation": 15,
+      "op": "b34be05f2c6001b1e758ea39325b1ccc",
+      "updated_at": "2026-12-08T03:41:44Z"
+    },
     {
       "commit": "1fa79245b9af1083ea7025a84701a9e1f9cd3cff",
       "digest": "sha256:cdeeb23afb4cabf9bdb29034ec223762e01566a6fdf21afe3b8ca13d7efca7a3",
@@ -103,11 +110,11 @@
     }
   ],
   "mirrored": true,
-  "op": "b34be05f2c6001b1e758ea39325b1ccc",
-  "pending": "412e9b017d82b9a44023c71e56387ac7",
+  "op": "412e9b017d82b9a44023c71e56387ac7",
+  "pending": "",
   "ref": "channels/canary",
   "repo": "xo-space",
   "rolled_back": [],
   "schema": "qq-pointer/1",
-  "updated_at": "2026-12-08T03:41:44Z"
+  "updated_at": "2026-12-16T17:49:52Z"
 }
