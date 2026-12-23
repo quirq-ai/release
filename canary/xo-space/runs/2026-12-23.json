@@ -1,0 +1,50 @@
+{
+  "commit": "aa6d9ee4380def4040c266c089b68adb48b1caf5",
+  "date": "2026-12-23",
+  "digest": "sha256:ea0d7f63174d92e599624c3371c74578d19fe0e44bfcb30277f51d644a7f230b",
+  "finished_at": "2026-12-23T08:08:59Z",
+  "operation": "e373a744f07e23cd6ad5af5f413d9e1a",
+  "outcome": "shipped",
+  "previous": "66c93482047cb7080e36edf3114c69a76917b4d6",
+  "reason": "shipped aa6d9ee4380d sha256:ea0d7f63174d92e599624c3371c74578d19fe0e44bfcb30277f51d644a7f230b",
+  "repo": "xo-space",
+  "run_url": "https://github.com/quirq-ai/release/actions/runs/51278055762",
+  "schema": "qq-canary-run/1",
+  "stages": [
+    {
+      "detail": "sha256:ea0d7f63174d92e599624c3371c74578d19fe0e44bfcb30277f51d644a7f230b",
+      "name": "build",
+      "ok": true,
+      "ran": true,
+      "seconds": 28.0
+    },
+    {
+      "detail": "full test suites passed",
+      "name": "verify",
+      "ok": true,
+      "ran": true,
+      "seconds": 831.8
+    },
+    {
+      "detail": "property tests passed with 1000 examples, seed 1433550534",
+      "name": "fuzz-smoke",
+      "ok": true,
+      "ran": true,
+      "seconds": 828.2
+    },
+    {
+      "detail": "1 probe path(s) passed on 1 deployment(s)",
+      "name": "deploy-probe",
+      "ok": true,
+      "ran": true,
+      "seconds": 18.7
+    },
+    {
+      "detail": "channels/canary -> aa6d9ee4380d (pushed)",
+      "name": "promote",
+      "ok": true,
+      "seconds": 0
+    }
+  ],
+  "started_at": "2026-12-23T08:08:59Z"
+}
