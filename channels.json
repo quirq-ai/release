@@ -11,11 +11,11 @@
     },
     "xo-space": {
       "canary": {
-        "commit": "66c93482047cb7080e36edf3114c69a76917b4d6",
-        "digest": "sha256:58af712d2bf4b91323cd72beabc364aff821990af4785e02e9a6c4b49a0daafd",
-        "generation": 16,
-        "op": "412e9b017d82b9a44023c71e56387ac7",
-        "updated_at": "2026-12-16T17:49:52Z"
+        "commit": "aa6d9ee4380def4040c266c089b68adb48b1caf5",
+        "digest": "sha256:ea0d7f63174d92e599624c3371c74578d19fe0e44bfcb30277f51d644a7f230b",
+        "generation": 17,
+        "op": "e373a744f07e23cd6ad5af5f413d9e1a",
+        "updated_at": "2026-12-23T08:08:59Z"
       }
     }
   },
