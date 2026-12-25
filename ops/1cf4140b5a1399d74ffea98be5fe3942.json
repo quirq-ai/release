@@ -1,0 +1,18 @@
+{
+  "actor": "https://github.com/quirq-ai/release/actions/runs/51805413870",
+  "applied_at": "",
+  "digest": "",
+  "error": "",
+  "from_commit": "03fc202f768c58488641f25b780a6f3470857b67",
+  "generation": 24,
+  "key": "1cf4140b5a1399d74ffea98be5fe3942",
+  "kind": "advance",
+  "mirror": "",
+  "reason": "d87a1e20d3ce is newer than lkgr and green on every post-submit builder",
+  "recorded_at": "2026-12-25T15:14:48Z",
+  "ref": "lkgr",
+  "repo": "xo-space",
+  "schema": "qq-operation/1",
+  "state": "recorded",
+  "to_commit": "d87a1e20d3ce04a3061e5f5b5134db76cb9ec59e"
+}
