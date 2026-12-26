@@ -1,0 +1,10 @@
+{
+  "commit": "d87a1e20d3ce04a3061e5f5b5134db76cb9ec59e",
+  "date": "2026-12-26",
+  "digest": "sha256:db8d74da591f7431c05322a73d0bbd20766acdffacd3bd7614d70cb976eb6d1e",
+  "releases": [],
+  "repo": "xo-space",
+  "run_url": "https://github.com/quirq-ai/release/actions/runs/51916684364",
+  "stage": "fuzz-smoke",
+  "state": "held"
+}

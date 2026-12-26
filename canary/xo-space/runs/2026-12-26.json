@@ -1,0 +1,37 @@
+{
+  "commit": "d87a1e20d3ce04a3061e5f5b5134db76cb9ec59e",
+  "date": "2026-12-26",
+  "digest": "sha256:db8d74da591f7431c05322a73d0bbd20766acdffacd3bd7614d70cb976eb6d1e",
+  "finished_at": "2026-12-26T08:03:20Z",
+  "operation": "",
+  "outcome": "held",
+  "previous": "03fc202f768c58488641f25b780a6f3470857b67",
+  "reason": "held at fuzz-smoke: property tests failed:",
+  "repo": "xo-space",
+  "run_url": "https://github.com/quirq-ai/release/actions/runs/51916684364",
+  "schema": "qq-canary-run/1",
+  "stages": [
+    {
+      "detail": "sha256:db8d74da591f7431c05322a73d0bbd20766acdffacd3bd7614d70cb976eb6d1e",
+      "name": "build",
+      "ok": true,
+      "ran": true,
+      "seconds": 21.2
+    },
+    {
+      "detail": "full test suites passed",
+      "name": "verify",
+      "ok": true,
+      "ran": true,
+      "seconds": 675.1
+    },
+    {
+      "detail": "property tests failed:\nPASS plugin-bundles fetch:toolchain-check (0.0s)\nPASS plugin-bundles fetch:venv (0.1s)\nPASS plugin-bundles fetch:venv-check (0.0s)\nPASS plugin-bundles fetch:install (0.4s)\nPASS space-ui-syntax fetch:toolchain-check (0.0s)\nPASS space-ui-syntax fetch:venv (0.1s)\nPASS space-ui-syntax fetch:venv-check (0.0s)\nPASS space-ui-syntax fetch:install (0.4s)\nPASS server build:compileall (0.1s)\n-    tests build: missing (declared)\n-    route-parity build: missing (declared)\n-    plugin-bundles build: missing (declared)\n-    space-ui-syntax build: missing (declared)\n-    server test: missing (declared)\nFAIL tests test:pytest (658.9s)  log: /home/runner/work/release/release/.qq/canary/xo-space/fuzz-smoke/logs/tests.test.pytest.log",
+      "name": "fuzz-smoke",
+      "ok": false,
+      "ran": true,
+      "seconds": 663.4
+    }
+  ],
+  "started_at": "2026-12-26T08:03:20Z"
+}
