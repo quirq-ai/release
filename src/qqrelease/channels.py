@@ -84,9 +84,15 @@ def check_automatic(cfg: dict, channel: str) -> None:
 
 
 def plan_promote(cfg: dict, store: Store, repo: str, channel: str, commit: str, digest: str,
-                 reason: str = "", actor: str = "local") -> Operation:
+                 reason: str = "", actor: str = "local", vetted=None) -> Operation:
+    """`vetted` (a `dev.Vetted`) stands in for the automatic check on a channel whose rules need an
+    approval, a soak or health signals: `dev.vet` checked them for exactly this repo, commit and digest."""
     check_repo(cfg, repo, channel)
-    check_automatic(cfg, channel)
+    if vetted is None:
+        check_automatic(cfg, channel)
+    elif (vetted.repo, vetted.channel, vetted.commit, vetted.digest) != (repo, channel, commit, digest):
+        raise ReleaseError(f"the approval and evidence were for {vetted.repo} {vetted.channel} "
+                           f"{vetted.commit[:12]} {vetted.digest}, not this promotion")
     if not COMMIT.fullmatch(commit):
         raise ReleaseError(f"commit {commit!r} is not a 40-character lowercase hex SHA")
     if not DIGEST.fullmatch(digest):

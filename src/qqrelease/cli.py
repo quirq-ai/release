@@ -20,7 +20,7 @@ from qqgarden import backends as garden_backends
 from qqgarden.errors import GardenerError
 from qqgarden.postsubmit import parse_time
 
-from qqrelease import backends, canary, channels, config, executor, health, lkgr, report, soak
+from qqrelease import backends, canary, channels, config, dev, executor, health, lkgr, report, soak
 from qqrelease.errors import ReleaseError
 from qqrelease.store import Store
 
@@ -559,6 +559,83 @@ def add_canary(sub) -> None:
     s.set_defaults(func=cmd_canary_postmortem)
 
 
+def cmd_dev_evidence(args) -> int:
+    """V1-REL-03: for each dev repo, whether canary's build is ready for dev, as JSON and Markdown."""
+    cfg = config.load(Path(args.config))
+    store = Store(args.state)
+    records = None
+    if args.open_records:
+        try:
+            records = json.loads(Path(args.open_records).read_text())
+        except (OSError, ValueError):
+            records = None
+    slugs = {r.name: r.slug for r in config.repos(cfg)}
+    out, date = [], _today(args)
+    md = Path(args.markdown_dir) if args.markdown_dir else None
+    if md:
+        md.mkdir(parents=True, exist_ok=True)
+    for repo in dev.dev_repos(cfg):
+        ev = dev.evidence(cfg, store, repo, open_records=records)
+        out.append({**ev.to_dict(), "slug": slugs.get(repo, "")})
+        if md:
+            (md / f"{repo}.md").write_text(dev.markdown(ev, date))
+        print(f"{repo}: {'ready' if ev.ready else 'not ready'} {ev.commit[:12]}", file=sys.stderr)
+    text = json.dumps(out, sort_keys=True)
+    if args.out:
+        Path(args.out).write_text(text + "\n")
+    print(text)
+    return 0
+
+
+def cmd_dev_promote(args) -> int:
+    """Promote canary's build to dev after a person approved this run's dev environment."""
+    cfg = config.load(Path(args.config))
+    store = Store(args.state, push=args.publish)
+    mirror = _mirror(args, cfg)
+    try:
+        approvals = json.loads(Path(args.approvals).read_text())
+    except (OSError, ValueError) as e:
+        raise ReleaseError(f"could not read the run's approvals ({e}): not promoting") from None
+    channels.settle(store, mirror, args.repo, dev.CHANNEL, at=args.now)
+    op, ptr = dev.promote(cfg, store, mirror, args.repo, args.commit, args.digest, approvals,
+                          reason=args.reason, at=args.now)
+    print(f"promote {op.repo} {op.ref}: {op.from_commit[:12] or '(new)'} -> {ptr.commit[:12]} {ptr.digest} "
+          f"(operation {op.key}; target ref: {op.mirror}); {op.reason}")
+    return 0
+
+
+def cmd_dev_label(args) -> int:
+    """The label for a dev promotion waiting for approval: postmortem.toml [escalation]'s label when it
+    sends `approval-waiting` to a person, else `dev-promotion`."""
+    cfg = config.load(Path(args.config))
+    e = health.escalation(cfg)
+    print(e["label"] if e and "approval-waiting" in e["to_human"] else "dev-promotion")
+    return 0
+
+
+def add_dev(sub) -> None:
+    d = sub.add_parser("dev", help="the weekly dev promotion (V1-REL-03)")
+    dsub = d.add_subparsers(dest="dev_cmd", required=True)
+    s = dsub.add_parser("evidence", help="is canary's build ready for dev, per dev repo (JSON)")
+    s.add_argument("--config", required=True)
+    s.add_argument("--state", required=True)
+    s.add_argument("--date")
+    s.add_argument("--open-records", help="JSON [{number, title, url}] of open failure issues")
+    s.add_argument("--out", help="also write the JSON here")
+    s.add_argument("--markdown-dir", help="write <repo>.md evidence here")
+    s.set_defaults(func=cmd_dev_evidence)
+    s = dsub.add_parser("promote", help="promote canary's build to dev, after a person approved this run")
+    _common(s, many_repos=False)
+    s.add_argument("--commit", required=True)
+    s.add_argument("--digest", required=True)
+    s.add_argument("--approvals", required=True, help="this run's approvals (GitHub actions/runs/<id>/approvals)")
+    s.add_argument("--reason", default="")
+    s.set_defaults(func=cmd_dev_promote)
+    s = dsub.add_parser("label", help="the issue label for a dev promotion waiting for approval")
+    s.add_argument("--config", required=True)
+    s.set_defaults(func=cmd_dev_label)
+
+
 def guarded(func, args) -> int:
     try:
         return func(args)
@@ -596,6 +673,7 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(func=cmd_repos)
     add_channel(sub)
     add_canary(sub)
+    add_dev(sub)
 
     args = p.parse_args(argv)
     return guarded(args.func, args)

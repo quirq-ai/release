@@ -1,0 +1,138 @@
+# V1-REL-03: the weekly dev promotion. An agent prepares the evidence; a human owner approves.
+#   evidence  read-only: for each dev repo, is the canary ready (clean soak, min_soak_hours,
+#             min_consecutive_green, health_signals from infra-config channels.toml / health.toml)?
+#             Files one issue per ready repo with the evidence, labelled as postmortem.toml
+#             [escalation] says for `approval-waiting`.
+#   approve   waits in the GitHub environment channels.toml names for dev ([channel.github]
+#             environment), whose required reviewers approve or reject the run (V1-CFG-01, suraj)
+#   promote   the executor: re-checks the evidence, reads this run's approvals from GitHub and
+#             moves channels/dev only if a person approved that environment
+# OFF until suraj turns the dev channel on: the repository variable QQ_DEV_PROMOTION must be "on",
+# and channels.toml must name the environment; without either, nothing is filed or promoted.
+name: dev-promotion
+on:
+  schedule:
+    - cron: "53 7 * * 2"        # weekly, Tuesday 07:53 UTC, off the hour; after that day's canary and backstop
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+concurrency:
+  group: dev-promotion
+  cancel-in-progress: false
+jobs:
+  evidence:
+    if: vars.QQ_DEV_PROMOTION == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write             # the evidence issue, in this repo
+    outputs:
+      ready: ${{ steps.ev.outputs.ready }}
+      environment: ${{ steps.ev.outputs.environment }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/executor
+      - name: prepare the evidence
+        id: ev
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue list --repo "$GITHUB_REPOSITORY" --label qq-failure --state open --limit 200 \
+            --json number,title,url > open-records.json || rm -f open-records.json
+          args=()
+          [ -f open-records.json ] && args+=(--open-records open-records.json)
+          qqrelease dev evidence --config .qq/infra-config --state .qq/state --markdown-dir evidence \
+            --out evidence.json "${args[@]}" > /dev/null
+          echo "ready=$(jq -c '[.[] | select(.ready) | {repo, slug, commit, digest}]' evidence.json)" >> "$GITHUB_OUTPUT"
+          echo "environment=$(jq -r '[.[].environment] | map(select(. != "")) | first // ""' evidence.json)" >> "$GITHUB_OUTPUT"
+          for f in evidence/*.md; do cat "$f" >> "$GITHUB_STEP_SUMMARY"; done
+      - name: one evidence issue per ready repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          label=$(qqrelease dev label --config .qq/infra-config)
+          for repo in $(jq -r '.[] | select(.ready) | .repo' evidence.json); do
+            commit=$(jq -r --arg r "$repo" '.[] | select(.repo == $r) | .commit[0:12]' evidence.json)
+            title="Dev promotion: $repo $commit waits for approval"
+            { cat "evidence/$repo.md"; echo; echo "Approve or reject the waiting deployment: $RUN_URL"; } > body.md
+            gh label create "$label" --repo "$GITHUB_REPOSITORY" --color D93F0B \
+              --description "needs a person (infra-config postmortem.toml [escalation])" 2>/dev/null || true
+            export TITLE="$title"
+            number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label "$label" --limit 500 \
+                       --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+            if [ -n "$number" ]; then
+              gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body-file body.md
+            else
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --label "$label" --body-file body.md
+            fi
+          done
+
+  approve:
+    needs: evidence
+    if: needs.evidence.outputs.ready != '' && needs.evidence.outputs.ready != '[]' && needs.evidence.outputs.environment != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: ${{ needs.evidence.outputs.environment }}   # its required reviewers approve or reject
+    permissions: {}
+    steps:
+      - run: echo "approved in the ${{ needs.evidence.outputs.environment }} environment; promote checks who approved"
+
+  promote:
+    needs: [evidence, approve]
+    runs-on: ubuntu-24.04
+    environment: release-executor   # the App's key is this environment's secret; main only
+    timeout-minutes: 10
+    concurrency:
+      group: release-channels   # every writer of channel pointers
+      cancel-in-progress: false
+    permissions:
+      contents: write           # push this repo's release-state branch only
+      actions: read             # this run's approvals
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.evidence.outputs.ready) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false   # the executor installs the one push credential
+      - uses: ./.github/actions/executor
+        with:
+          writes: "true"
+          client-id: ${{ vars.QQ_RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.QQ_RELEASE_PRIVATE_KEY }}
+      - name: this run's approvals
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" > approvals.json
+      - name: list the onboarded repos for the executor token
+        id: repos
+        run: |
+          names=$(qqrelease repos --config .qq/infra-config)
+          [ -n "$names" ] || { echo "::error::no onboarded repos: refusing an unscoped executor token"; exit 1; }
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+      - uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1  # v3.2.0
+        id: executor
+        if: vars.QQ_RELEASE_CLIENT_ID != ''
+        with:
+          client-id: ${{ vars.QQ_RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.QQ_RELEASE_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.repos.outputs.names }}
+          permission-contents: write
+      - name: promote to dev
+        env:
+          QQ_RELEASE_TOKEN: ${{ steps.executor.outputs.token }}
+          REPO: ${{ matrix.repo }}
+          COMMIT: ${{ matrix.commit }}
+          DIGEST: ${{ matrix.digest }}
+        run: |
+          qqrelease dev promote --config .qq/infra-config --state .qq/state --publish \
+            --repo "$REPO" --commit "$COMMIT" --digest "$DIGEST" --approvals approvals.json | tee -a "$GITHUB_STEP_SUMMARY"

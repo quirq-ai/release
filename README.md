@@ -244,6 +244,24 @@ creation, or the soak's verdict) to the moment `channels.json` named the previou
 operation record cannot say this, since its `recorded_at` and `applied_at` are one timestamp. A hold's
 stage detail also lists the failing test ids from the adapters' logs.
 
+## The weekly dev promotion (V1-REL-03)
+
+**Off** until suraj turns the dev channel on (V1-CFG-01): the repository variable `QQ_DEV_PROMOTION`
+must be `on`, and infra-config `channels.toml` must name dev's GitHub environment
+(`[channel.github] environment`), whose required reviewers approve. Until then nothing is filed or
+promoted, and `qqrelease dev evidence` says "dev is off".
+
+Every Tuesday (07:53 UTC) `dev-promotion` asks, for each repo that ships on dev, whether the build
+`channels/canary` names is ready, by channels.toml `[channel.promotion]`: its soak was clean, canary
+has named it for `min_soak_hours` (24), the last `min_consecutive_green` (3) judged canaries shipped
+with a clean soak, and every `health_signals` signal passed over its window (`canary-deploy`: no held
+deploy-probe and no rollback). A signal release cannot measure is missing, so not ready: **today
+dev lists PostHog's `error-rate`, so nothing is ready until PostHog is set up or that signal is
+dropped from dev's list** (TODO(suraj)). For a ready repo it files one issue with the evidence (the
+`approval-waiting` escalation), then waits in dev's environment. Once a person approves, `promote`
+re-checks the evidence, reads the run's approvals from GitHub itself, and moves `channels/dev` to
+canary's commit **and digest** only if a person (not a bot) approved that environment.
+
 ## Escalation (V1-REL-04)
 
 Only the events infra-config `postmortem.toml` `[escalation]` lists reach a person: today a paused
