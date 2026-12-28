@@ -59,21 +59,36 @@ def build(cfg: dict, store: Store, date: str, open_records: list[dict] | None = 
         noop += outcome == "noop"
         errors += outcome == "error"     # the pipeline failed, not the commit; the watchdog reruns it
         link = f"[run]({run['run_url']})" if run.get("run_url") else ""
-        later = [r.get("outcome", "?") for r in run.get("later", []) if isinstance(r, dict) and r.get("outcome") != "noop"]
-        also = f" (later the same day: {', '.join(_cell(o) for o in later)})" if later else ""
-        sk = run.get("soak") if isinstance(run.get("soak"), dict) else None
-        if sk:
-            word = "rolled back" if sk.get("rolled_back") else _cell(sk.get("outcome", "?"))
-            also += f" Soak: **{word}** ({_cell(sk.get('detail', ''))})."
-        elif outcome == "shipped" and soak_on:
-            also += " Soak: not judged yet."
+        def soak_words(r: dict) -> str:
+            sk = r.get("soak") if isinstance(r.get("soak"), dict) else None
+            if sk:
+                word = "rolled back" if sk.get("rolled_back") else _cell(sk.get("outcome", "?"))
+                return f" Soak: **{word}** ({_cell(sk.get('detail', ''))})."
+            if r.get("outcome") == "shipped" and soak_on:
+                return " Soak: not judged yet."
+            return ""
+        # Each ship of the day with its own soak, so a second ship's verdict is never read as the first's.
+        later = [r for r in run.get("later", []) if isinstance(r, dict) and r.get("outcome") != "noop"]
+        also = soak_words(run)
+        if later:
+            also += " Later the same day: " + "; ".join(
+                f"{_cell(r.get('outcome', '?'))} {_code(_cell(r.get('commit') or '')[:12])}.{soak_words(r)}"
+                for r in later)
         rows.append(f"| {repo} | **{_cell(outcome)}** | {_code(_cell(run.get('commit') or '')[:12])} "
                     f"| {_code(_cell(run.get('digest') or '')[:19])} | {_cell(run.get('reason', ''))}{also} {link} |")
-    names = []
+    names, untested = [], []
     for repo in repos:
         p = store.pointer(repo, channels.ref_of(canary.CHANNEL))
+        word = ""
+        if soak_on and p.commit:
+            v = soak.verdict(store, repo, p.commit)
+            word = (_cell(v.get("outcome", "?")) if v else "never judged")
+            if not v or v.get("outcome") != "clean":
+                untested.append(f"- **{repo}**: {_code(p.commit[:12])}, soak {word}"
+                                + (f" ({_cell(v.get('detail', ''))})" if v else "")
+                                + ". It is never promoted to dev until a soak judges it clean.")
         names.append(f"| {repo} | {_code(p.commit[:12]) if p.commit else '(nothing yet)'} | {_code(p.digest[:19])} "
-                     f"| {p.updated_at or '(never)'} |")
+                     f"| {p.updated_at or '(never)'} |" + (f" {word} |" if soak_on else ""))
     pauses = [f"- **{repo}**: {soak.paused(store, repo)}" for repo in repos if soak.paused(store, repo)]
     paused = "\n".join(pauses) if pauses else "None."
     if open_records is None:
@@ -84,6 +99,8 @@ def build(cfg: dict, store: Store, date: str, open_records: list[dict] | None = 
         records = "\n".join(f"- [#{r['number']}]({r['url']}) {_cell(r['title'])}" for r in open_records)
         if len(open_records) >= OPEN_LIMIT:
             records += f"\n- ...and possibly more: the list stops at {OPEN_LIMIT}; see the `qq-failure` issues."
+    untested_section = ("\n### Serving a canary no soak judged clean\n\n" + "\n".join(untested) + "\n"
+                        if untested else "")
     head = (f"{shipped} shipped, {held} held, {noop} no-op" + (f", {errors} pipeline error" if errors else "")
             + (f", {len(missing)} did not run" if missing else ""))
     return f"""# {title(date)}
@@ -98,10 +115,10 @@ def build(cfg: dict, store: Store, date: str, open_records: list[dict] | None = 
 
 ## What canary names now
 
-| Repo | Commit | Artifact | Since |
-|---|---|---|---|
+{"| Repo | Commit | Artifact | Since | Soak |" if soak_on else "| Repo | Commit | Artifact | Since |"}
+{"|---|---|---|---|---|" if soak_on else "|---|---|---|---|"}
 {chr(10).join(names)}
-
+{untested_section}
 ## Paused by the circuit breaker
 
 {paused}

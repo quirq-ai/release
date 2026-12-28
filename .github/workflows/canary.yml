@@ -469,7 +469,10 @@ jobs:
           FROM_SOAK: ${{ needs.soak-finish.outputs.escalate }}
         run: |
           [ -f unjudged.json ] || echo '[]' > unjudged.json
-          events=$(jq -cs 'add // []' <(printf '%s' "${FROM_FINISH:-[]}") <(printf '%s' "${FROM_SOAK:-[]}") unjudged.json)
+          # One issue update per title: soak-unjudged raises again what a failed soak-finish may have
+          # handed on already.
+          events=$(jq -cs 'add // [] | unique_by(.title)' <(printf '%s' "${FROM_FINISH:-[]}") \
+                     <(printf '%s' "${FROM_SOAK:-[]}") unjudged.json)
           n=$(jq length <<<"$events")
           for i in $(seq 0 $((n - 1))); do
             ev=$(jq -c ".[$i]" <<<"$events")

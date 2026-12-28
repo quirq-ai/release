@@ -223,7 +223,7 @@ and judged the same way; a failed one goes on top of the day's record:
 |---|---|
 | clean | the day's record says `soak.outcome = "clean"`: the canary is good (dev requires it) |
 | failed | `channels/canary` moves back to the previous canary (`on_soak_failure = "rollback"`), keyed like every move; the day's outcome becomes `rolled-back`, the commit gets a hold record at stage `soak`, a failure record and a postmortem draft |
-| missing | a round did not run, or a signal has no data (a PostHog signal before PostHog is set up), or `channels/canary` no longer names the commit (a drill or a person moved it during the soak): nothing is rolled back, and the canary is never declared good |
+| missing | a round did not run, or a signal has no data (a PostHog signal before PostHog is set up), or `channels/canary` no longer names the commit (a drill or a person moved it during the soak): nothing is rolled back, and the canary is never declared good. If channels/canary still serves it, an `untested-canary` escalation is raised, the daily report keeps listing it under "Serving a canary no soak judged clean", and a later soak of the same commit with data replaces the verdict |
 
 The circuit breaker, `canary/<repo>/breaker.json` (schema `qq-canary-breaker/1`): `breaker_failed_canaries`
 (2) failed canaries in a row, held at a stage or rolled back after the soak, pause the repo's canary.
@@ -236,7 +236,8 @@ soak-unjudged`), since the canary keeps serving it unjudged. A re-run of `soak-f
 channel move a killed run left pending first, and records a rollback from the commit that already
 landed instead of rolling back twice. A re-run raises a judged soak's escalations again (the escalate
 job comments on the open issue), and tries a rollback that failed again; the failed-rollback issue
-also names the channel-rollback workflow.
+also names the channel-rollback workflow. `soak-unjudged` raises the same events for a verdict that
+was saved before the job died. A retried rollback does not count the canary for the breaker again.
 
 Every rollback, by hand, by drill or after a soak, records how long it took in
 `rollbacks/<operation>.json` (schema `qq-rollback-time/1`): from the request (the workflow run's
@@ -269,6 +270,10 @@ canary and a failed rollback, filed by the `escalate` job as one open issue per 
 `qq-escalation` (a repeat adds a comment), and @-mentioning the `notify` list (empty until suraj fills
 it). Everything else (ships, holds, rollbacks that worked, no-ops) goes only into the daily report,
 which now also says what each soak did and which repos are paused.
+
+Release also raises `untested-canary` (a soak that could not judge the canary channels/canary still
+serves). It reaches a person only once `postmortem.toml` lists it in `to_human`: TODO(suraj), an
+infra-config change after this one.
 
 ## The daily canary report (V0-REL-04)
 

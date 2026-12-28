@@ -310,7 +310,7 @@ def cmd_canary_soak(args) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     doc = soak.run_soak(cfg, policy, args.repo, args.commit, Path(args.src), out, args.toolchain)
-    (out / "soak.json").write_text(json.dumps(doc, sort_keys=True, indent=2) + "\n")
+    # run_soak already saved <out>/soak.json after each round, atomically.
     for r in doc["rounds"]:
         state = "PASS" if r["deploy_ok"] and r["probe_ok"] else ("NOT RUN" if not r["ran"] else "FAIL")
         first = r["detail"].splitlines()[0] if r["detail"] else ""
@@ -375,11 +375,14 @@ def cmd_canary_soak_unjudged(args) -> int:
         try:
             rec = json.loads(canary.run_path(store, repo, date).read_text())
             where, idx = soak._shipped_entry(rec, commit)
-            entry = rec if where == "top" else (rec["later"][idx] if where else {})
-            judged = isinstance(entry.get("soak"), dict)
+            entry = rec if where == "top" else (rec[where][idx] if where else {})
+            verdict = entry.get("soak") if isinstance(entry.get("soak"), dict) else None
         except Exception:               # no record, or one that does not read: not judged
-            judged = False
-        if judged:
+            verdict = None
+        if verdict is not None:
+            # Judged, but the job may have died before it handed on what the verdict raised (a
+            # pause, a failed rollback, a canary nobody could test): raise them as a re-run would.
+            soak._replay(store, repo, commit, date, verdict, args.run_url, events)
             continue
         print(f"{repo}: the soak of {commit[:12]} was never judged (soak-finish {args.result})")
         events.append(soak._event(

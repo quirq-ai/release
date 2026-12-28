@@ -21,8 +21,8 @@ MEASURED = {
     "canary-probe": "probe",     # a round whose probes did not all pass, or did not run at all
     "canary-deploy": "deploy",   # a round whose deployment did not come up
 }
-ESCALATION_KINDS = ("paused-pipeline", "failed-rollback", "p0-record", "p1-record", "approval-waiting",
-                    "postmortem-review")
+ESCALATION_KINDS = ("paused-pipeline", "failed-rollback", "untested-canary", "p0-record", "p1-record",
+                    "approval-waiting", "postmortem-review")
 
 
 @dataclass(frozen=True)
