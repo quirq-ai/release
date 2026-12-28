@@ -212,7 +212,10 @@ commit once every `soak_probe_interval_minutes` for `soak_minutes` (2 h, a round
 `soak-finish`, under the executor's lock, judges each `soak_signals` signal over the rounds
 (`canary-probe`: a round whose probes did not all pass, including one where no probe could run
 because the deployment never came up; `canary-deploy`: a round whose deployment did not come up;
-against each signal's `max_value`). Failures proven in the rounds that ran win over rounds that did
+against each signal's `max_value`). A round where nothing was deployed because an earlier step
+(fetch, build) failed, such as a package registry that was down, did not run: it is missing, never a
+failure. The worker saves its rounds after each one, so a worker that dies still leaves what it
+proved. Failures proven in the rounds that ran win over rounds that did
 not run. A second canary shipped the same day (filed under `later` in the day's record) is soaked
 and judged the same way; a failed one goes on top of the day's record:
 
@@ -231,7 +234,9 @@ If `soak-finish` ends without judging a shipped canary (it failed before its jud
 was cancelled), the `escalate` job files a `failed-rollback` escalation for it (`canary
 soak-unjudged`), since the canary keeps serving it unjudged. A re-run of `soak-finish` settles a
 channel move a killed run left pending first, and records a rollback from the commit that already
-landed instead of rolling back twice.
+landed instead of rolling back twice. A re-run raises a judged soak's escalations again (the escalate
+job comments on the open issue), and tries a rollback that failed again; the failed-rollback issue
+also names the channel-rollback workflow.
 
 Every rollback, by hand, by drill or after a soak, records how long it took in
 `rollbacks/<operation>.json` (schema `qq-rollback-time/1`): from the request (the workflow run's

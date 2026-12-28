@@ -293,12 +293,12 @@ def test_a_canary_that_never_comes_up_fails_its_soak_and_is_rolled_back(v1, tmp_
     for signals in (["canary-probe"], ["canary-deploy"], ["canary-deploy", "canary-probe"]):
         cfg["health"]["canary"]["soak_signals"] = signals
         assert soak.judge_soak(cfg, health.soak_policy(cfg), repo, shas[1], soak_doc(repo, shas[1], dead))[0] == "failed"
-    # A worker whose deploy produced no deployment at all, or one that exits at start.
+    # A worker whose deployment starts and exits before it is ready.
     policy = health.soak_policy(cfg)
-    for deploy in (lambda d: (0, []), lambda d: (1, [{"deployment": {"target": "app", "ready": False, "probes": []}}])):
-        doc = soak.run_soak(cfg, policy, repo, shas[1], tmp_path, tmp_path / "out", [], sleep=lambda s: None,
-                            clock=lambda: 0.0, deploy=deploy)
-        assert soak.judge_soak(cfg, policy, repo, shas[1], doc)[0] == "failed"
+    doc = soak.run_soak(cfg, policy, repo, shas[1], tmp_path, tmp_path / "out", [], sleep=lambda s: None,
+                        clock=lambda: 0.0,
+                        deploy=lambda d: (1, [{"deployment": {"target": "app", "ready": False, "probes": []}}]))
+    assert soak.judge_soak(cfg, policy, repo, shas[1], doc)[0] == "failed"
     ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
     ship(cfg, store, mirror, repo, shas[1], "2026-10-05")
     got = soak.finish_soak(cfg, store, mirror, repo, shas[1], "2026-10-05", soak_doc(repo, shas[1], dead))
@@ -446,3 +446,215 @@ def test_escalation_text_is_made_inert(v1, tmp_path):
     cli._write_events(cfg, str(out), [{"kind": "paused-pipeline", "repo": "r", "body": "<script>x</script> @someone"}])
     body = json.loads(out.read_text())[0]["body"]
     assert "<script>" not in body
+
+
+# --- audit 2026-12-28, round 2 ---------------------------------------------------------------------
+
+def _soak_with(cfg, repo, sha, tmp_path, per_round):
+    policy = health.soak_policy(cfg)
+    n = [0]
+
+    def deploy(d):
+        i = n[0]
+        n[0] += 1
+        return per_round(i)
+    return soak.run_soak(cfg, policy, repo, sha, tmp_path, tmp_path / "out", [], sleep=lambda s: None,
+                         clock=lambda: 0.0, deploy=deploy)
+
+
+def _healthy(cfg, repo):
+    paths = [p["path"] for p in canary.required_probes(cfg, repo)]
+    return (0, [{"capability": "deploy", "deployment": {"target": "app", "ready": True,
+                                                        "probes": [{"path": p, "ok": True} for p in paths]}}])
+
+
+def test_a_registry_outage_before_deploy_is_a_round_that_did_not_run(v1, tmp_path):
+    """A1: a fetch that fails (no deployment attempted) never rolls a healthy canary back."""
+    cfg, store, mirror, repo, shas = v1
+    fetch_down = (1, [{"capability": "fetch", "name": "pip", "exit_code": 1}])
+    doc = _soak_with(cfg, repo, shas[1], tmp_path, lambda i: fetch_down if i == 0 else _healthy(cfg, repo))
+    assert doc["rounds"][0]["ran"] is False and "fetch:pip" in doc["rounds"][0]["detail"]
+    assert all(r["ran"] and r["deploy_ok"] and r["probe_ok"] for r in doc["rounds"][1:])
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
+    ship(cfg, store, mirror, repo, shas[1], "2026-10-05")
+    got = soak.finish_soak(cfg, store, mirror, repo, shas[1], "2026-10-05", doc)
+    assert got["outcome"] == "missing" and not got["rolled_back"]
+    assert store.pointer(repo, "channels/canary").commit == shas[1]
+    assert soak.breaker(store, repo)["failed_in_row"] == 0
+    # Nothing recorded at all: not run either.
+    doc = _soak_with(cfg, repo, shas[1], tmp_path, lambda i: (0, []))
+    assert not any(r["ran"] for r in doc["rounds"])
+
+
+def test_the_adapters_exit_code_counts(v1, tmp_path):
+    cfg, _, _, repo, shas = v1
+    healthy = _healthy(cfg, repo)
+    doc = _soak_with(cfg, repo, shas[1], tmp_path, lambda i: (1, healthy[1]) if i == 3 else healthy)
+    assert doc["rounds"][3]["probe_ok"] is False
+    assert soak.judge_soak(cfg, health.soak_policy(cfg), repo, shas[1], doc)[0] == "failed"
+
+
+def test_the_worker_leaves_its_rounds_after_each_one(v1, tmp_path):
+    """Should 1: a worker killed mid-soak still leaves the failures it proved."""
+    cfg, _, _, repo, shas = v1
+    bad = (1, [{"capability": "deploy", "deployment": {"target": "app", "ready": False, "probes": []}}])
+
+    def per_round(i):
+        if i == 4:
+            raise SystemExit("runner lost")
+        return bad
+    with pytest.raises(SystemExit):
+        _soak_with(cfg, repo, shas[1], tmp_path, per_round)
+    doc = json.loads((tmp_path / "out" / "soak.json").read_text())
+    assert len(doc["rounds"]) == 4
+    assert soak.judge_soak(cfg, health.soak_policy(cfg), repo, shas[1], doc)[0] == "failed"
+
+
+def test_a_re_run_raises_the_pause_again(v1):
+    """Should 2: the job that saved the verdict may have died before it handed on its events."""
+    cfg, store, mirror, repo, shas = v1
+    for i, date in enumerate(("2026-10-04", "2026-10-05", "2026-10-06")):
+        ship(cfg, store, mirror, repo, shas[i], date)
+        if i:
+            soak.finish_soak(cfg, store, mirror, repo, shas[i], date,
+                             soak_doc(repo, shas[i], rounds(cfg, repo, bad={1})))
+        else:
+            soak.finish_soak(cfg, store, mirror, repo, shas[i], date, soak_doc(repo, shas[i], rounds(cfg, repo)))
+    assert soak.breaker(store, repo)["state"] == "open"
+    events = []
+    soak.finish_soak(cfg, store, mirror, repo, shas[2], "2026-10-06", None, events=events)
+    assert [e["kind"] for e in events] == ["paused-pipeline"]
+    events = []
+    soak.finish_soak(cfg, store, mirror, repo, shas[1], "2026-10-05", None, events=events)
+    assert events == []                                  # that day did not open it
+
+
+def test_a_failed_rollback_is_retried_on_a_re_run_and_names_the_manual_way(v1):
+    """Should 3, and the settle before it (a write that landed but reported failure)."""
+    cfg, store, mirror, repo, shas = v1
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
+    ship(cfg, store, mirror, repo, shas[1], "2026-10-05")
+
+    class Timeout:
+        def actor(self):
+            return mirror.actor()
+
+        def read_ref(self, *a):
+            return mirror.read_ref(*a)
+
+        def write_ref(self, *a):
+            mirror.write_ref(*a)
+            raise ReleaseError("timed out")
+    events = []
+    got = soak.finish_soak(cfg, store, Timeout(), repo, shas[1], "2026-10-05",
+                           soak_doc(repo, shas[1], rounds(cfg, repo, bad={2})), events=events)
+    assert got["rollback_error"] and not got["rolled_back"]
+    assert [e["kind"] for e in events] == ["failed-rollback"]
+    assert "channel-rollback workflow" in events[0]["body"] and shas[1] in events[0]["body"]
+    events = []
+    again = soak.finish_soak(cfg, store, mirror, repo, shas[1], "2026-10-05", None, events=events)
+    assert again["rolled_back"] and "rollback_error" not in again and not events
+    assert store.pointer(repo, "channels/canary").commit == shas[0]
+    assert len(store.pointer(repo, "channels/canary").rolled_back) == 1          # rolled back once
+    rec = json.loads(canary.run_path(store, repo, "2026-10-05").read_text())
+    assert rec["outcome"] == "rolled-back"
+
+
+def test_a_rollback_that_keeps_failing_keeps_paging(v1, monkeypatch):
+    cfg, store, mirror, repo, shas = v1
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
+    ship(cfg, store, mirror, repo, shas[1], "2026-10-05")
+
+    def boom(*a, **k):
+        raise ReleaseError("HTTP 502")
+    monkeypatch.setattr(channels, "plan_rollback", boom)
+    soak.finish_soak(cfg, store, mirror, repo, shas[1], "2026-10-05", soak_doc(repo, shas[1], rounds(cfg, repo, bad={2})))
+    events = []
+    again = soak.finish_soak(cfg, store, mirror, repo, shas[1], "2026-10-05", None, events=events)
+    assert again["rollback_error"] and [e["kind"] for e in events] == ["failed-rollback"]
+
+
+def test_on_soak_failure_hold_rolls_nothing_back(v1):
+    cfg, store, mirror, repo, shas = v1
+    cfg["health"]["canary"]["on_soak_failure"] = "hold"
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
+    ship(cfg, store, mirror, repo, shas[1], "2026-10-05")
+    got = soak.finish_soak(cfg, store, mirror, repo, shas[1], "2026-10-05", soak_doc(repo, shas[1], rounds(cfg, repo, bad={2})))
+    assert got["outcome"] == "failed" and not got["rolled_back"]
+    assert store.pointer(repo, "channels/canary").commit == shas[1]
+    rec = json.loads(canary.run_path(store, repo, "2026-10-05").read_text())
+    assert rec["outcome"] == "held" and "on_soak_failure = hold" in rec["reason"]
+
+
+def test_a_rollback_from_another_commit_is_not_this_soaks(v1):
+    cfg, store, mirror, repo, shas = v1
+    for sha, date in ((shas[0], "2026-10-04"), (shas[1], "2026-10-05"), (shas[2], "2026-10-06")):
+        ship(cfg, store, mirror, repo, sha, date)
+    channels.apply(store, mirror, channels.plan_rollback(cfg, store, repo, "canary", "bad", from_commit=shas[2]))
+    got = soak.finish_soak(cfg, store, mirror, repo, shas[0], "2026-10-04",
+                           soak_doc(repo, shas[0], rounds(cfg, repo, bad={2})))
+    assert got["outcome"] == "failed" and not got["rolled_back"] and not got["operation"]
+
+
+def test_the_breaker_threshold_comes_from_health_toml(v1):
+    cfg, store, mirror, repo, shas = v1
+    cfg["health"]["canary"]["breaker_failed_canaries"] = 3
+    for i, date in enumerate(("2026-10-04", "2026-10-05")):
+        ship(cfg, store, mirror, repo, shas[i], date)
+        soak.finish_soak(cfg, store, mirror, repo, shas[i], date, soak_doc(repo, shas[i], rounds(cfg, repo, bad={1})))
+    assert soak.breaker(store, repo)["state"] == "closed" and soak.breaker(store, repo)["failed_in_row"] == 2
+
+
+def test_an_unreadable_breaker_pauses(v1):
+    cfg, store, mirror, repo, shas = v1
+    p = soak.breaker_path(store, repo)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("{not json")
+    assert "unreadable" in soak.paused(store, repo)
+    lkgr_to(store, mirror, repo, shas[1])
+    assert canary.select(cfg, store, repo).action == "noop"
+
+
+def test_soak_finish_goes_red_when_the_rollback_failed(v1, tmp_path, monkeypatch):
+    from qqrelease import config
+    cfg, store, mirror, repo, shas = v1
+    monkeypatch.setattr(config, "load", lambda p: cfg)
+    monkeypatch.setattr(cli, "_mirror", lambda args, c: mirror)
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
+    ship(cfg, store, mirror, repo, shas[1], "2026-10-05")
+
+    def boom(*a, **k):
+        raise ReleaseError("HTTP 502")
+    monkeypatch.setattr(channels, "plan_rollback", boom)
+    (tmp_path / "soak" / repo).mkdir(parents=True)
+    (tmp_path / "soak" / repo / "soak.json").write_text(json.dumps(soak_doc(repo, shas[1], rounds(cfg, repo, bad={2}))))
+    (tmp_path / "shipped.json").write_text(json.dumps([{"repo": repo, "commit": shas[1]}]))
+    rc = cli.main(["canary", "soak-finish", "--config", str(tmp_path), "--state", str(store.root), "--shipped",
+                   str(tmp_path / "shipped.json"), "--soak-dir", str(tmp_path / "soak"), "--date", "2026-10-05"])
+    assert rc == 2
+
+
+def test_a_rolled_back_day_stays_the_days_verdict(v1):
+    """`rolled-back` is terminal: a later no-op run the same day goes under `later`."""
+    cfg, store, mirror, repo, shas = v1
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
+    ship(cfg, store, mirror, repo, shas[1], "2026-10-05")
+    soak.finish_soak(cfg, store, mirror, repo, shas[1], "2026-10-05", soak_doc(repo, shas[1], rounds(cfg, repo, bad={2})))
+    canary.finish(cfg, store, mirror, canary.select(cfg, store, repo), None, "2026-10-05")
+    rec = json.loads(canary.run_path(store, repo, "2026-10-05").read_text())
+    assert rec["outcome"] == "rolled-back" and rec["later"]
+
+
+def test_a_ship_moved_under_earlier_by_a_hold_is_still_soaked(v1):
+    cfg, store, mirror, repo, shas = v1
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
+    ship(cfg, store, mirror, repo, shas[1], "2026-10-05")
+    lkgr_to(store, mirror, repo, shas[2])
+    bad = passed(repo, shas[2])
+    bad["stages"][1]["ok"] = False
+    assert canary.finish(cfg, store, mirror, canary.select(cfg, store, repo), bad, "2026-10-05").outcome == "held"
+    rec = json.loads(canary.run_path(store, repo, "2026-10-05").read_text())
+    assert rec["commit"] == shas[2] and rec["earlier"][-1]["commit"] == shas[1]
+    got = soak.finish_soak(cfg, store, mirror, repo, shas[1], "2026-10-05",
+                           soak_doc(repo, shas[1], rounds(cfg, repo, bad={2})))
+    assert got["rolled_back"] and store.pointer(repo, "channels/canary").commit == shas[0]
