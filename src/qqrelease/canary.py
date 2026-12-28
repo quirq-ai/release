@@ -685,10 +685,21 @@ def _postmortem_body(run: CanaryRun, failure_issue: str) -> str:
     detail = str(failed.get("detail", "")).replace("```", "'''")
     fault = (f"\n\nThis hold is tagged **{RUNNER_FAULT}**: the canary could not judge the commit several "
              "times in a row. Check the runner before blaming the commit." if RUNNER_FAULT in run.reason else "")
-    moved = (f"It had shipped to the canary channel and failed its soak, so `channels/canary` was moved back "
-             f"to `{run.previous[:12]}` automatically." if run.outcome == "rolled-back" else
-             "Nothing was deployed to the canary channel: `channels/canary` still names "
-             f"`{run.previous[:12] or '(nothing yet)'}`.")
+    soaked = failed.get("name") == "soak"       # it shipped, then failed its soak
+    if run.outcome == "rolled-back":
+        moved = (f"It had shipped to the canary channel and failed its soak, so `channels/canary` was moved "
+                 f"back to `{run.previous[:12]}` automatically.")
+        impact = ("The canary channel served this commit until the rollback; test machines that follow "
+                  "canary picked up the previous commit on their next update.")
+    elif soaked:
+        moved = ("It had shipped to the canary channel and failed its soak, and `channels/canary` was **not** "
+                 "moved back (see the stage detail): the canary channel may still serve this commit.")
+        impact = ("The canary channel may still serve this commit: check `channels/canary` and roll it back by "
+                  "hand with the channel-rollback workflow if it does.")
+    else:
+        moved = ("Nothing was deployed to the canary channel: `channels/canary` still names "
+                 f"`{run.previous[:12] or '(nothing yet)'}`.")
+        impact = "None outside the canary test environment: a held canary is never deployed (plan §5.8)."
     return f"""# Postmortem: canary held for {run.repo} at {failed['name']} ({run.date})
 
 **Trigger:** canary-deploy-failed
@@ -720,7 +731,7 @@ from lkgr and stopped at the **{failed['name']}** stage. {moved}
 
 ## Impact
 
-None outside the canary test environment: a held canary is never deployed (plan §5.8). lkgr's commit
+{impact} lkgr's commit
 `{run.commit[:12]}` is skipped until lkgr moves, or until the hold is released with the
 `canary-release-hold` workflow because the machine, not the commit, was at fault.{fault}
 

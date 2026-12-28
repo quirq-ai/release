@@ -123,7 +123,7 @@ def _channel_move(args, plan, kind: str) -> int:
             path = channels.rollback_time(store, op, args.requested_at, args.trigger, run_url=args.run_url)
             took = json.loads(path.read_text())["seconds"]
             print(f"rollback took {took:g} s from the request ({path.relative_to(store.root)})")
-        except ReleaseError as e:
+        except Exception as e:
             print(f"::warning::the rollback landed, but its timing was not recorded: {e}", file=sys.stderr)
     return 0
 
@@ -361,6 +361,36 @@ def cmd_canary_soak_finish(args) -> int:
     return rc
 
 
+def cmd_canary_soak_unjudged(args) -> int:
+    """V1-REL-04: when soak-finish did not finish (it failed before judging, timed out or was
+    cancelled), each shipped canary that release-state shows no soak verdict for is a failed rollback
+    for a person: the canary keeps serving it unjudged, and nothing else would say so."""
+    cfg = config.load(Path(args.config))
+    store = Store(args.state)
+    date = _today(args)
+    shipped = json.loads(Path(args.shipped).read_text())
+    events = []
+    for item in shipped if isinstance(shipped, list) else []:
+        repo, commit = str(item.get("repo", "")), str(item.get("commit", ""))
+        try:
+            rec = json.loads(canary.run_path(store, repo, date).read_text())
+            where, idx = soak._shipped_entry(rec, commit)
+            entry = rec if where == "top" else (rec["later"][idx] if where else {})
+            judged = isinstance(entry.get("soak"), dict)
+        except Exception:               # no record, or one that does not read: not judged
+            judged = False
+        if judged:
+            continue
+        print(f"{repo}: the soak of {commit[:12]} was never judged (soak-finish {args.result})")
+        events.append(soak._event(
+            "failed-rollback", repo, commit, date, args.run_url,
+            f"The soak-finish job ended {args.result} before it judged the soak of {commit[:12]}, so no "
+            f"rollback ran: channels/canary may still serve it unjudged. Look at the run, then rerun the "
+            f"failed jobs or roll {repo} canary back by hand with the channel-rollback workflow."))
+    _write_events(cfg, args.escalate_out, events)
+    return 0
+
+
 def cmd_canary_resume(args) -> int:
     """Resume a canary the circuit breaker paused."""
     store = Store(args.state, push=args.publish)
@@ -471,6 +501,15 @@ def add_canary(sub) -> None:
     s.add_argument("--run-url", default="")
     s.add_argument("--date")
     s.set_defaults(func=cmd_canary_soak_finish)
+    s = csub.add_parser("soak-unjudged", help="escalate shipped canaries whose soak was never judged")
+    s.add_argument("--config", required=True)
+    s.add_argument("--state", required=True)
+    s.add_argument("--shipped", required=True, help="the JSON `canary finish --shipped-out` wrote")
+    s.add_argument("--result", required=True, help="how soak-finish ended (failure, cancelled, skipped)")
+    s.add_argument("--escalate-out", required=True)
+    s.add_argument("--run-url", default="")
+    s.add_argument("--date")
+    s.set_defaults(func=cmd_canary_soak_unjudged)
     s = csub.add_parser("resume", help="resume a canary the circuit breaker paused")
     s.add_argument("--config", required=True)
     s.add_argument("--state", required=True)

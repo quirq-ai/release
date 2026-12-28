@@ -83,8 +83,16 @@ jobs:
         id: asked
         env:
           GH_TOKEN: ${{ github.token }}
-        # Never blocks the rollback: with no time, the rollback runs and only the timing record is skipped.
-        run: echo "at=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at || true)" >> "$GITHUB_OUTPUT"
+        # Never blocks the rollback: with no time, the rollback runs and only the timing record is
+        # skipped. Only a value shaped like a time is kept (gh prints an error body on failure).
+        continue-on-error: true
+        run: |
+          at=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at 2>/dev/null || true)
+          if [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+            echo "at=$at" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::could not read when this rollback was asked for; its timing is not recorded"
+          fi
       - name: roll back
         env:
           QQ_RELEASE_TOKEN: ${{ steps.executor.outputs.token }}

@@ -210,19 +210,28 @@ breaker): **the soak starts only once `pins.toml` names an infra-config with the
 After `finish` ships a canary, the `soak` job (read-only, like `stages`) deploys and probes the shipped
 commit once every `soak_probe_interval_minutes` for `soak_minutes` (2 h, a round every 10 min). Then
 `soak-finish`, under the executor's lock, judges each `soak_signals` signal over the rounds
-(`canary-probe`: a round whose probes failed; `canary-deploy`: a round whose deployment did not come
-up; against each signal's `max_value`):
+(`canary-probe`: a round whose probes did not all pass, including one where no probe could run
+because the deployment never came up; `canary-deploy`: a round whose deployment did not come up;
+against each signal's `max_value`). Failures proven in the rounds that ran win over rounds that did
+not run. A second canary shipped the same day (filed under `later` in the day's record) is soaked
+and judged the same way; a failed one goes on top of the day's record:
 
 | Soak | What happens |
 |---|---|
 | clean | the day's record says `soak.outcome = "clean"`: the canary is good (dev requires it) |
 | failed | `channels/canary` moves back to the previous canary (`on_soak_failure = "rollback"`), keyed like every move; the day's outcome becomes `rolled-back`, the commit gets a hold record at stage `soak`, a failure record and a postmortem draft |
-| missing | a round did not run, or a signal has no data (a PostHog signal before PostHog is set up): nothing is rolled back, and the canary is never declared good |
+| missing | a round did not run, or a signal has no data (a PostHog signal before PostHog is set up), or `channels/canary` no longer names the commit (a drill or a person moved it during the soak): nothing is rolled back, and the canary is never declared good |
 
 The circuit breaker, `canary/<repo>/breaker.json` (schema `qq-canary-breaker/1`): `breaker_failed_canaries`
 (2) failed canaries in a row, held at a stage or rolled back after the soak, pause the repo's canary.
 `select` then records a no-op until a person runs the `canary-resume` workflow (repo, the breaker's
 `opens` count, what was fixed). A clean soak sets the count back to 0.
+
+If `soak-finish` ends without judging a shipped canary (it failed before its judge step, timed out or
+was cancelled), the `escalate` job files a `failed-rollback` escalation for it (`canary
+soak-unjudged`), since the canary keeps serving it unjudged. A re-run of `soak-finish` settles a
+channel move a killed run left pending first, and records a rollback from the commit that already
+landed instead of rolling back twice.
 
 Every rollback, by hand, by drill or after a soak, records how long it took in
 `rollbacks/<operation>.json` (schema `qq-rollback-time/1`): from the request (the workflow run's

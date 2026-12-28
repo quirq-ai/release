@@ -101,16 +101,41 @@ def judge_soak(cfg: dict, policy: SoakPolicy, repo: str, commit: str, doc) -> tu
     rows = _rows(doc, repo, commit, policy.rounds * 2)
     if rows is None:
         return "missing", "the worker left no soak results for this commit", []
-    if len(rows) < policy.rounds:
-        return "missing", f"the soak ran {len(rows)} of {policy.rounds} rounds (missing signal)", rows
     verdicts = [(name, *health.judge(cfg, name, repo, rows)) for name in policy.signals]
     failed = [d for _, v, d in verdicts if v == "fail"]
-    if failed:
+    if failed:                      # proven failures win over rounds that are missing
         return "failed", "; ".join(failed), rows
+    if len(rows) < policy.rounds:
+        return "missing", f"the soak ran {len(rows)} of {policy.rounds} rounds (missing signal)", rows
     missing = [d for _, v, d in verdicts if v == "missing"]
     if missing:
         return "missing", "; ".join(missing), rows
     return "clean", "; ".join(d for _, _, d in verdicts), rows
+
+
+def _shipped_entry(rec: dict, commit: str) -> tuple[str, int]:
+    """Where the day's record keeps the ship of `commit`: ("top", -1) or ("later", index). A second
+    canary shipped on the same day is filed under `later` (canary.finish), and it is soaked too."""
+    def ours(e) -> bool:
+        return (isinstance(e, dict) and e.get("commit") == commit
+                and (e.get("outcome") == "shipped" or isinstance(e.get("soak"), dict)))
+    later = rec.get("later") if isinstance(rec.get("later"), list) else []
+    for i in range(len(later) - 1, -1, -1):
+        if ours(later[i]):
+            return "later", i
+    if ours(rec):
+        return "top", -1
+    return "", -1
+
+
+def _to_top(rec: dict, i: int) -> dict:
+    """Move the `later` entry `i` on top, so a failed soak is the day's verdict the report shows
+    (a hold always goes on top); the record that was on top is kept under `earlier`."""
+    later = list(rec.get("later", []))
+    entry = later.pop(i)
+    prior = {k: v for k, v in rec.items() if k not in ("earlier", "later")}
+    earlier = (list(rec.get("earlier", [])) + [prior])[-canary.RUN_IDS_KEPT:]
+    return {**entry, "earlier": earlier, "later": later}
 
 
 def finish_soak(cfg: dict, store: Store, mirror, repo: str, commit: str, date: str, doc,
@@ -126,13 +151,24 @@ def finish_soak(cfg: dict, store: Store, mirror, repo: str, commit: str, date: s
     if not path.is_file():
         raise ReleaseError(f"{repo} has no canary run on {date}: nothing soaked")
     rec = json.loads(path.read_text())
-    if rec.get("outcome") != "shipped" or rec.get("commit") != commit:
-        if isinstance(rec.get("soak"), dict) and rec.get("commit") == commit:
-            return rec["soak"]                       # already judged (a re-run of this job)
+    where, idx = _shipped_entry(rec, commit)
+    if not where:
         raise ReleaseError(f"{repo}'s canary on {date} did not ship {commit[:12]}; refusing to judge a soak of it")
-    if isinstance(rec.get("soak"), dict) and rec["soak"].get("outcome") in ("clean", "failed", "missing"):
-        return rec["soak"]
+    entry = rec if where == "top" else rec["later"][idx]
+    if isinstance(entry.get("soak"), dict) and entry["soak"].get("outcome") in ("clean", "failed", "missing"):
+        return entry["soak"]                         # already judged (a re-run of this job)
     outcome, detail, rows = judge_soak(cfg, policy, repo, commit, doc)
+    # Settle a channel move a killed run left pending, as every channel move does first, so the
+    # pointer read below is what the channel names now.
+    channels.settle(store, mirror, repo, canary.CHANNEL, at=at)
+    cur = store.pointer(repo, channels.ref_of(canary.CHANNEL))
+    landed = store.op(cur.op) if cur.op and cur.commit != commit else None
+    if not (landed is not None and landed.kind == "rollback" and landed.from_commit == commit):
+        landed = None
+    if outcome == "clean" and cur.commit != commit:
+        # Rolled back (a drill, a person) while it soaked: never declare it good for dev.
+        outcome = "missing"
+        detail = f"channels/canary names {cur.commit[:12]} now, not {commit[:12]}, so it is not declared good; {detail}"
     soak = {"outcome": outcome, "detail": canary._clip(detail), "rounds": len(rows),
             "failed_rounds": sum(1 for r in rows if r["ran"] and not (r["deploy_ok"] and r["probe_ok"])),
             "minutes": policy.minutes, "signals": list(policy.signals), "run_url": run_url,
@@ -146,8 +182,13 @@ def finish_soak(cfg: dict, store: Store, mirror, repo: str, commit: str, date: s
         if b:
             files[b[0]] = b[1]
     elif outcome == "failed":
-        cur = store.pointer(repo, channels.ref_of(canary.CHANNEL))
-        if policy.on_failure == "rollback" and cur.commit == commit:
+        if landed is not None:
+            # A rollback from this commit already landed (an earlier try of this job that died after
+            # moving the channel, or a person's): record it, never roll back twice.
+            soak.update(operation=landed.key, rolled_back=True)
+            entry["outcome"] = "rolled-back"
+            entry["reason"] = canary._clip(f"rolled back after the soak: {detail}")
+        elif policy.on_failure == "rollback" and cur.commit == commit:
             try:
                 op = channels.plan_rollback(cfg, store, repo, canary.CHANNEL,
                                             reason=canary._clip(f"soak failed {date}: {detail}", 500),
@@ -156,29 +197,31 @@ def finish_soak(cfg: dict, store: Store, mirror, repo: str, commit: str, date: s
                 soak.update(operation=op.key, rolled_back=True)
                 try:
                     channels.rollback_time(store, op, at, "soak", run_url=run_url)
-                except ReleaseError:
+                except Exception:
                     pass                    # the rollback landed; only its timing record is missing
-                rec["outcome"] = "rolled-back"
-                rec["reason"] = canary._clip(f"rolled back after the soak: {detail}")
+                entry["outcome"] = "rolled-back"
+                entry["reason"] = canary._clip(f"rolled back after the soak: {detail}")
             except Exception as e:
                 soak["rollback_error"] = canary._clip(f"{type(e).__name__}: {e}")
-                rec["outcome"] = "held"
-                rec["reason"] = canary._clip(f"the soak failed and the rollback failed: {e}")
+                entry["outcome"] = "held"
+                entry["reason"] = canary._clip(f"the soak failed and the rollback failed: {e}")
                 events.append(_event("failed-rollback", repo, commit, date, run_url,
                                      f"The soak of {commit[:12]} failed ({detail}) and moving channels/canary "
                                      f"back failed: {soak['rollback_error']}. channels/canary still names "
                                      f"{store.pointer(repo, channels.ref_of(canary.CHANNEL)).commit[:12]}."))
         else:
-            rec["outcome"] = "held"
+            entry["outcome"] = "held"
             why = ("health.toml on_soak_failure = hold" if policy.on_failure != "rollback"
                    else f"channels/canary names {cur.commit[:12]} now, not {commit[:12]}")
-            rec["reason"] = canary._clip(f"soak failed, nothing rolled back ({why}): {detail}")
-        sel = canary.Selection(repo, "build", commit, str(rec.get("previous", "")))
+            entry["reason"] = canary._clip(f"soak failed, nothing rolled back ({why}): {detail}")
+        sel = canary.Selection(repo, "build", commit, str(entry.get("previous", "")))
         files[canary.held_path(store, repo, commit)] = canary._hold_record(
-            store, sel, date, "soak", str(rec.get("digest", "")), run_url)
-        files.update(breaker_after_failure(cfg, store, policy, repo, commit, date, rec["reason"], run_url, events))
-    rec["stages"] = [s for s in rec.get("stages", []) if s.get("name") != "soak"] + [stage]
-    rec["soak"] = soak
+            store, sel, date, "soak", str(entry.get("digest", "")), run_url)
+        files.update(breaker_after_failure(cfg, store, policy, repo, commit, date, entry["reason"], run_url, events))
+    entry["stages"] = [s for s in entry.get("stages", []) if s.get("name") != "soak"] + [stage]
+    entry["soak"] = soak
+    if where == "later" and outcome == "failed":
+        rec = _to_top(rec, idx)
     files[path] = json.dumps(rec, sort_keys=True, indent=2) + "\n"
     store.save(files, f"canary soak {repo} {date}: {outcome} {commit[:12]}")
     return soak

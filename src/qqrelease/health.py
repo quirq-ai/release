@@ -18,7 +18,7 @@ from qqrelease.errors import ReleaseError
 # The CI signals release measures itself, from the soak rounds it ran: the name in health.toml and
 # what counts against it in one round.
 MEASURED = {
-    "canary-probe": "probe",     # a round whose deployment came up but a probe failed or did not run
+    "canary-probe": "probe",     # a round whose probes did not all pass, or did not run at all
     "canary-deploy": "deploy",   # a round whose deployment did not come up
 }
 ESCALATION_KINDS = ("paused-pipeline", "failed-rollback", "p0-record", "p1-record", "approval-waiting",
@@ -78,16 +78,24 @@ def judge(cfg: dict, name: str, repo: str, rounds: list[dict]) -> tuple[str, str
         return "missing", f"{name}: release cannot measure a {s.get('source')!r} signal yet (missing signal: hold)"
     if s.get("compare") != "absolute" or "max_value" not in s:
         return "missing", f"{name}: only absolute thresholds can be judged over a soak"
-    if not rounds or any(not r.get("ran") for r in rounds):
-        return "missing", f"{name}: a soak round did not run (missing signal)"
+    if not rounds:
+        return "missing", f"{name}: no soak round ran (missing signal)"
+    ran = [r for r in rounds if r.get("ran")]
     what = MEASURED[name]
+    # A probe that never ran (the deployment did not come up, or no deployment at all) is not a
+    # passed probe: canary-probe counts every round that ran without passing its probes, so a canary
+    # that is down outright fails it.
     if what == "deploy":
-        bad = sum(1 for r in rounds if not r.get("deploy_ok"))
+        bad = sum(1 for r in ran if not r.get("deploy_ok"))
     else:
-        bad = sum(1 for r in rounds if r.get("deploy_ok") and not r.get("probe_ok"))
+        bad = sum(1 for r in ran if not r.get("probe_ok"))
     limit = s["max_value"]
     if bad > limit:
+        # Proven failures win over missing rounds: rounds that did not run cannot undo them.
         return "fail", f"{name}: {bad} of {len(rounds)} rounds failed (health.toml allows {limit:g})"
+    if len(ran) < len(rounds):
+        return "missing", (f"{name}: {len(rounds) - len(ran)} of {len(rounds)} soak rounds did not run "
+                           f"(missing signal; {bad} of those that ran failed)")
     return "pass", f"{name}: {bad} of {len(rounds)} rounds failed (allowed {limit:g})"
 
 

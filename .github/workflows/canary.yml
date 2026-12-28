@@ -431,22 +431,45 @@ jobs:
           gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --label postmortem --body-file postmortem.md
 
   escalate:
-    needs: [finish, soak-finish]
+    needs: [plan, finish, soak-finish]
+    # Also when a canary shipped and soak-finish did not succeed (failed before judging, timed out,
+    # cancelled): a soak nobody judged is a lost rollback, and it reaches a person (V1-REL-04).
     if: >-
       always() && ((needs.finish.outputs.escalate != '' && needs.finish.outputs.escalate != '[]') ||
-      (needs.soak-finish.outputs.escalate != '' && needs.soak-finish.outputs.escalate != '[]'))
+      (needs.soak-finish.outputs.escalate != '' && needs.soak-finish.outputs.escalate != '[]') ||
+      (needs.finish.outputs.shipped != '' && needs.finish.outputs.shipped != '[]' &&
+      needs.soak-finish.result != 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      contents: read            # checkout and the release-state read
       issues: write             # one issue per escalation, in this repo
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: needs.soak-finish.result != 'success'
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/executor
+        if: needs.soak-finish.result != 'success'
+      - name: shipped canaries whose soak was never judged
+        if: needs.soak-finish.result != 'success'
+        env:
+          DATE: ${{ needs.plan.outputs.date }}
+          SHIPPED: ${{ needs.finish.outputs.shipped }}
+          RESULT: ${{ needs.soak-finish.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          printf '%s\n' "${SHIPPED:-[]}" > shipped.json
+          qqrelease canary soak-unjudged --config .qq/infra-config --state .qq/state --shipped shipped.json \
+            --result "$RESULT" --date "$DATE" --run-url "$RUN_URL" --escalate-out unjudged.json
       - name: open or update one issue per event (postmortem.toml [escalation])
         env:
           GH_TOKEN: ${{ github.token }}
           FROM_FINISH: ${{ needs.finish.outputs.escalate }}
           FROM_SOAK: ${{ needs.soak-finish.outputs.escalate }}
         run: |
-          events=$(jq -cs 'add // []' <(printf '%s' "${FROM_FINISH:-[]}") <(printf '%s' "${FROM_SOAK:-[]}"))
+          [ -f unjudged.json ] || echo '[]' > unjudged.json
+          events=$(jq -cs 'add // []' <(printf '%s' "${FROM_FINISH:-[]}") <(printf '%s' "${FROM_SOAK:-[]}") unjudged.json)
           n=$(jq length <<<"$events")
           for i in $(seq 0 $((n - 1))); do
             ev=$(jq -c ".[$i]" <<<"$events")
