@@ -116,7 +116,8 @@ class Selection:
 class CanaryRun:
     repo: str
     date: str
-    outcome: str           # shipped, held (verdicts); noop; error (the pipeline failed: not a record)
+    outcome: str           # shipped, held, rolled-back (after the soak, V1-REL-01) (verdicts); noop;
+                           # error (the pipeline failed: not a record)
     commit: str = ""
     previous: str = ""
     digest: str = ""
@@ -297,6 +298,10 @@ def select(cfg: dict, store: Store, repo: str) -> Selection:
     if not lkgr.commit:
         return Selection(repo, "noop", previous=canary.commit, reason="no lkgr yet: no post-submit "
                          "verdict has made a commit known good")
+    from qqrelease import soak
+    why = soak.paused(store, repo)
+    if why:
+        return Selection(repo, "noop", lkgr.commit, canary.commit, f"the {repo} canary is {why}")
     if lkgr.commit == canary.commit:
         return Selection(repo, "noop", lkgr.commit, canary.commit,
                          f"lkgr has not moved since the last canary ({lkgr.commit[:12]})")
@@ -323,6 +328,8 @@ def _recipes(goal: str, src: Path, out: Path, toolchains: list[str], env: dict |
     except subprocess.TimeoutExpired:
         raise CouldNotRun(f"qqrecipes {goal} timed out after {timeout} s") from None
     tail = "\n".join((p.stdout + p.stderr).strip().splitlines()[-15:])
+    if p.returncode != 0:
+        tail += _failed_tests(out)
     try:
         records = json.loads((out / "results.json").read_text())
         if not isinstance(records, list):
@@ -338,6 +345,24 @@ def _recipes(goal: str, src: Path, out: Path, toolchains: list[str], env: dict |
     if p.returncode == 0 or (p.returncode == 1 and any(_failed(r) for r in records if isinstance(r, dict))):
         return p.returncode, records, tail
     raise CouldNotRun(f"qqrecipes {goal} exited {p.returncode} without a failing action:\n{tail}")
+
+
+FAILED_TESTS_SHOWN = 10
+
+
+def _failed_tests(out: Path) -> str:
+    """The failing test ids from the adapters' logs (their `FAILED <id>` summary lines), so a hold
+    names its tests without the run's artifact. Display only: exit codes decide, never this text."""
+    names: list[str] = []
+    try:
+        for log in sorted((out / "logs").glob("*.log"))[:50]:
+            with log.open(errors="replace") as f:
+                for line in f:
+                    if line.startswith("FAILED ") and len(names) < FAILED_TESTS_SHOWN:
+                        names.append(_clip(line.strip(), 300))
+    except OSError:
+        return ""
+    return ("\nfailed tests:\n" + "\n".join(names)) if names else ""
 
 
 def artifact_digest(records: list[dict]) -> str:
@@ -444,7 +469,7 @@ def run_stages(cfg: dict, repo: str, commit: str, src: Path, out: Path, toolchai
 # --- stage 7 and the record, under the executor's lock ------------------------------------------
 
 STAGES = ("build", "verify", "fuzz-smoke", "deploy-probe")
-TERMINAL = ("shipped", "held")
+TERMINAL = ("shipped", "held", "rolled-back")
 
 
 def _stage_rows(stages: dict | None, sel: "Selection") -> list[dict]:
@@ -493,7 +518,8 @@ def verdict(stages: dict | None, sel: Selection) -> tuple[str, str]:
 
 
 def finish(cfg: dict, store: Store, mirror, sel: Selection, stages: dict | None, date: str,
-           run_url: str = "", started_at: str = "", at: str | None = None) -> CanaryRun:
+           run_url: str = "", started_at: str = "", at: str | None = None,
+           events: list | None = None) -> CanaryRun:
     """Record the day's canary for one repo and, if every stage passed, promote it.
 
     Outcomes: `shipped` and `held` are verdicts; `noop` means nothing to do; `error` means the
@@ -578,6 +604,13 @@ def finish(cfg: dict, store: Store, mirror, sel: Selection, stages: dict | None,
                 run.reason = _clip(f"passed every stage but the promote failed: {type(e).__name__}: {e}; "
                                    "the watchdog runs this day again")
     run.reason = _clip(run.reason)
+    if run.outcome == "held":
+        # V1-REL-01: a held canary is a failed canary for the circuit breaker (when health.toml sets one).
+        from qqrelease import health, soak
+        policy = health.soak_policy(cfg)
+        if policy is not None:
+            files.update(soak.breaker_after_failure(cfg, store, policy, sel.repo, sel.commit, date, run.reason,
+                                                    run_url, events if events is not None else []))
     path = run_path(store, sel.repo, date)
     doc = dataclasses.asdict(run)
     if path.is_file():
@@ -652,6 +685,21 @@ def _postmortem_body(run: CanaryRun, failure_issue: str) -> str:
     detail = str(failed.get("detail", "")).replace("```", "'''")
     fault = (f"\n\nThis hold is tagged **{RUNNER_FAULT}**: the canary could not judge the commit several "
              "times in a row. Check the runner before blaming the commit." if RUNNER_FAULT in run.reason else "")
+    soaked = failed.get("name") == "soak"       # it shipped, then failed its soak
+    if run.outcome == "rolled-back":
+        moved = (f"It had shipped to the canary channel and failed its soak, so `channels/canary` was moved "
+                 f"back to `{run.previous[:12]}` automatically.")
+        impact = ("The canary channel served this commit until the rollback; test machines that follow "
+                  "canary picked up the previous commit on their next update.")
+    elif soaked:
+        moved = ("It had shipped to the canary channel and failed its soak, and `channels/canary` was **not** "
+                 "moved back (see the stage detail): the canary channel may still serve this commit.")
+        impact = ("The canary channel may still serve this commit: check `channels/canary` and roll it back by "
+                  "hand with the channel-rollback workflow if it does.")
+    else:
+        moved = ("Nothing was deployed to the canary channel: `channels/canary` still names "
+                 f"`{run.previous[:12] or '(nothing yet)'}`.")
+        impact = "None outside the canary test environment: a held canary is never deployed (plan §5.8)."
     return f"""# Postmortem: canary held for {run.repo} at {failed['name']} ({run.date})
 
 **Trigger:** canary-deploy-failed
@@ -662,8 +710,7 @@ def _postmortem_body(run: CanaryRun, failure_issue: str) -> str:
 ## Summary
 
 The daily canary for {run.repo} on {run.date} built `{run.commit[:12]}` (artifact `{run.digest or 'none'}`)
-from lkgr and stopped at the **{failed['name']}** stage. Nothing was deployed to the canary channel:
-`channels/canary` still names `{run.previous[:12] or '(nothing yet)'}`.
+from lkgr and stopped at the **{failed['name']}** stage. {moved}
 
 ## Timeline (UTC)
 
@@ -684,7 +731,7 @@ from lkgr and stopped at the **{failed['name']}** stage. Nothing was deployed to
 
 ## Impact
 
-None outside the canary test environment: a held canary is never deployed (plan §5.8). lkgr's commit
+{impact} lkgr's commit
 `{run.commit[:12]}` is skipped until lkgr moves, or until the hold is released with the
 `canary-release-hold` workflow because the machine, not the commit, was at fault.{fault}
 

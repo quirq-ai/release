@@ -200,6 +200,58 @@ record for each day since. Not yet done: 7 daily canaries in a row with no human
 canary of a real repo, and a rollback drill on a real repo. website has no canary builder (no
 channels in `repos.toml`), so it is not in the canary.
 
+## Soak, automatic rollback and the circuit breaker (V1-REL-01, V1-CFG-02)
+
+Every threshold comes from infra-config `health.toml` `[canary]`; release keeps none of its own. An
+infra-config pin from before those settings keeps the v0 canary (hold before promote, no soak, no
+breaker): **the soak starts only once `pins.toml` names an infra-config with them**
+(infra-config #40).
+
+After `finish` ships a canary, the `soak` job (read-only, like `stages`) deploys and probes the shipped
+commit once every `soak_probe_interval_minutes` for `soak_minutes` (2 h, a round every 10 min). Then
+`soak-finish`, under the executor's lock, judges each `soak_signals` signal over the rounds
+(`canary-probe`: a round whose probes did not all pass, including one where no probe could run
+because the deployment never came up; `canary-deploy`: a round whose deployment did not come up;
+against each signal's `max_value`). A round where nothing was deployed because an earlier step
+(fetch, build) failed, such as a package registry that was down, did not run: it is missing, never a
+failure. The worker saves its rounds after each one, so a worker that dies still leaves what it
+proved. Failures proven in the rounds that ran win over rounds that did
+not run. A second canary shipped the same day (filed under `later` in the day's record) is soaked
+and judged the same way; a failed one goes on top of the day's record:
+
+| Soak | What happens |
+|---|---|
+| clean | the day's record says `soak.outcome = "clean"`: the canary is good (dev requires it) |
+| failed | `channels/canary` moves back to the previous canary (`on_soak_failure = "rollback"`), keyed like every move; the day's outcome becomes `rolled-back`, the commit gets a hold record at stage `soak`, a failure record and a postmortem draft |
+| missing | a round did not run, or a signal has no data (a PostHog signal before PostHog is set up), or `channels/canary` no longer names the commit (a drill or a person moved it during the soak): nothing is rolled back, and the canary is never declared good |
+
+The circuit breaker, `canary/<repo>/breaker.json` (schema `qq-canary-breaker/1`): `breaker_failed_canaries`
+(2) failed canaries in a row, held at a stage or rolled back after the soak, pause the repo's canary.
+`select` then records a no-op until a person runs the `canary-resume` workflow (repo, the breaker's
+`opens` count, what was fixed). A clean soak sets the count back to 0.
+
+If `soak-finish` ends without judging a shipped canary (it failed before its judge step, timed out or
+was cancelled), the `escalate` job files a `failed-rollback` escalation for it (`canary
+soak-unjudged`), since the canary keeps serving it unjudged. A re-run of `soak-finish` settles a
+channel move a killed run left pending first, and records a rollback from the commit that already
+landed instead of rolling back twice. A re-run raises a judged soak's escalations again (the escalate
+job comments on the open issue), and tries a rollback that failed again; the failed-rollback issue
+also names the channel-rollback workflow.
+
+Every rollback, by hand, by drill or after a soak, records how long it took in
+`rollbacks/<operation>.json` (schema `qq-rollback-time/1`): from the request (the workflow run's
+creation, or the soak's verdict) to the moment `channels.json` named the previous value again. The
+operation record cannot say this, since its `recorded_at` and `applied_at` are one timestamp. A hold's
+stage detail also lists the failing test ids from the adapters' logs.
+
+## Escalation (V1-REL-04)
+
+Only the events infra-config `postmortem.toml` `[escalation]` lists reach a person: today a paused
+canary and a failed rollback, filed by the `escalate` job as one open issue per event, labelled
+`qq-escalation` (a repeat adds a comment), and @-mentioning the `notify` list (empty until suraj fills
+it). Everything else (ships, holds, rollbacks that worked, no-ops) goes only into the daily report,
+which now also says what each soak did and which repos are paused.
+
 ## The daily canary report (V0-REL-04)
 
 After each day's canary, the `report` job files one issue, `Canary report <date>`, labelled
@@ -220,7 +272,7 @@ canary demo checks a report exists for every day and that the bad day's says hel
 Audit fixes after v0: B1 (#8), S1-S3 (#9), S4 (#10), S5-S6 (#11), S7-S8 (#12); audits cleared at
 `71a987f`.
 
-Out of scope for v0: soak, automatic rollback, the fuzz stage, the dev channel and PostHog (v1);
+Out of scope for v0: soak, automatic rollback, the fuzz stage, the dev channel and PostHog (v1; the soak, rollback and breaker are now built, above);
 stable and staged rollout (v2).
 
 ### Open for v1 (non-blocking findings from the v0 audits and reviews)

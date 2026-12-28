@@ -8,6 +8,9 @@
 # canary's finish job), so a run that joins while one runs and one waits cancels the waiting one. Check that your run ran; pass `from` so a re-run or a
 # double dispatch is refused instead of rolling back twice.
 # The ref write needs the release executor identity; TODO(suraj): create it (see lkgr.yml).
+# Every run also records how long the rollback took, from the run's creation to the moment
+# channels.json named the previous value again: rollbacks/<operation>.json on release-state (schema
+# qq-rollback-time/1), which the scorecard reads. `drill: true` marks a rollback drill (item 38).
 name: channel-rollback
 run-name: roll ${{ inputs.repo }} ${{ inputs.channel }} back
 on:
@@ -30,6 +33,11 @@ on:
         description: full commit the channel names now (channels.json); refused if it moved, so a re-run is safe
         required: true
         type: string
+      drill:
+        description: a rollback drill (recorded as such in the timing record)
+        required: false
+        default: false
+        type: boolean
 permissions:
   contents: read
 defaults:
@@ -45,6 +53,7 @@ jobs:
     timeout-minutes: 10         # the done-when budget: a rollback that takes longer has failed
     permissions:
       contents: write           # push this repo's release-state branch only
+      actions: read             # this run's creation time, the start of the rollback's timing
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -70,6 +79,20 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ steps.repos.outputs.names }}   # the onboarded repos only
           permission-contents: write
+      - name: when the rollback was asked for
+        id: asked
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Never blocks the rollback: with no time, the rollback runs and only the timing record is
+        # skipped. Only a value shaped like a time is kept (gh prints an error body on failure).
+        continue-on-error: true
+        run: |
+          at=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at 2>/dev/null || true)
+          if [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+            echo "at=$at" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::could not read when this rollback was asked for; its timing is not recorded"
+          fi
       - name: roll back
         env:
           QQ_RELEASE_TOKEN: ${{ steps.executor.outputs.token }}
@@ -77,6 +100,10 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           REASON: ${{ inputs.reason }}
           FROM: ${{ inputs.from }}
+          ASKED_AT: ${{ steps.asked.outputs.at }}
+          TRIGGER: ${{ inputs.drill && 'drill' || 'manual' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           qqrelease channel rollback --config .qq/infra-config --state .qq/state --publish \
-            --repo "$REPO" --channel "$CHANNEL" --reason "$REASON" --from "$FROM" | tee -a "$GITHUB_STEP_SUMMARY"
+            --repo "$REPO" --channel "$CHANNEL" --reason "$REASON" --from "$FROM" \
+            --requested-at "$ASKED_AT" --trigger "$TRIGGER" --run-url "$RUN_URL" | tee -a "$GITHUB_STEP_SUMMARY"

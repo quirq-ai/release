@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from qqrelease import canary, channels
+from qqrelease import canary, channels, soak
 from qqrelease.store import Store
 
 LABEL = "canary-report"
@@ -38,6 +38,8 @@ def _code(text: str) -> str:
 def build(cfg: dict, store: Store, date: str, open_records: list[dict] | None = None) -> str:
     """Markdown for `date`. `open_records` are open failure issues: [{number, title, url}], or None
     when they could not be read (said so, never shown as none)."""
+    from qqrelease import health
+    soak_on = health.soak_policy(cfg) is not None
     repos = canary.canary_repos(cfg)
     rows, shipped, held, noop, errors, missing = [], 0, 0, 0, 0, []
     for repo in repos:
@@ -52,13 +54,19 @@ def build(cfg: dict, store: Store, date: str, open_records: list[dict] | None = 
         except (OSError, ValueError, KeyError, TypeError) as e:
             rows.append(f"| {repo} | **unreadable** | | | {_cell(type(e).__name__)}: the run record could not be read |")
             continue
-        shipped += outcome == "shipped"
+        shipped += outcome in ("shipped", "rolled-back")
         held += outcome == "held"
         noop += outcome == "noop"
         errors += outcome == "error"     # the pipeline failed, not the commit; the watchdog reruns it
         link = f"[run]({run['run_url']})" if run.get("run_url") else ""
         later = [r.get("outcome", "?") for r in run.get("later", []) if isinstance(r, dict) and r.get("outcome") != "noop"]
         also = f" (later the same day: {', '.join(_cell(o) for o in later)})" if later else ""
+        sk = run.get("soak") if isinstance(run.get("soak"), dict) else None
+        if sk:
+            word = "rolled back" if sk.get("rolled_back") else _cell(sk.get("outcome", "?"))
+            also += f" Soak: **{word}** ({_cell(sk.get('detail', ''))})."
+        elif outcome == "shipped" and soak_on:
+            also += " Soak: not judged yet."
         rows.append(f"| {repo} | **{_cell(outcome)}** | {_code(_cell(run.get('commit') or '')[:12])} "
                     f"| {_code(_cell(run.get('digest') or '')[:19])} | {_cell(run.get('reason', ''))}{also} {link} |")
     names = []
@@ -66,6 +74,8 @@ def build(cfg: dict, store: Store, date: str, open_records: list[dict] | None = 
         p = store.pointer(repo, channels.ref_of(canary.CHANNEL))
         names.append(f"| {repo} | {_code(p.commit[:12]) if p.commit else '(nothing yet)'} | {_code(p.digest[:19])} "
                      f"| {p.updated_at or '(never)'} |")
+    pauses = [f"- **{repo}**: {soak.paused(store, repo)}" for repo in repos if soak.paused(store, repo)]
+    paused = "\n".join(pauses) if pauses else "None."
     if open_records is None:
         records = "Could not read the open failure records today; check the `qq-failure` issues."
     elif not open_records:
@@ -91,6 +101,10 @@ def build(cfg: dict, store: Store, date: str, open_records: list[dict] | None = 
 | Repo | Commit | Artifact | Since |
 |---|---|---|---|
 {chr(10).join(names)}
+
+## Paused by the circuit breaker
+
+{paused}
 
 ## Open failure records
 
