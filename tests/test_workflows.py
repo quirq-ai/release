@@ -122,7 +122,8 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 # The jobs that push release-state: they alone may hold the App's key (the release-executor
 # environment, which only main can use).
 WRITERS = {("lkgr.yml", "lkgr"), ("canary.yml", "finish"), ("canary.yml", "report"),
-           ("channel-rollback.yml", "rollback"), ("canary-release-hold.yml", "release-hold")}
+           ("channel-rollback.yml", "rollback"), ("canary-release-hold.yml", "release-hold"),
+           ("canary.yml", "soak-finish"), ("canary-resume.yml", "resume")}
 KEY = "${{ secrets.QQ_RELEASE_PRIVATE_KEY }}"
 
 

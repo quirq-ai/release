@@ -1,0 +1,60 @@
+# V1-REL-01: resume a repo's canary after the circuit breaker paused it (infra-config health.toml
+# breaker_failed_canaries failed canaries in a row). A pause is filed as a `qq-escalation` issue; fix
+# the cause first, then dispatch this. `qqrelease canary resume` records a keyed operation and closes
+# canary/<repo>/breaker.json on release-state, in one commit; the next canary run selects the repo
+# again. No ref moves: only the release-state push.
+# The dispatch names the pause: `opens` is the breaker record's `opens` count (the escalation issue
+# says it). A retried dispatch is a no-op, and an old dispatch never resumes a later pause.
+# Close the escalation issue by hand with what was fixed.
+name: canary-resume
+run-name: resume the ${{ inputs.repo }} canary
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: canary repo (infra-config repos.toml name)
+        required: true
+        type: string
+      opens:
+        description: the breaker record's `opens` count (canary/<repo>/breaker.json; the escalation issue says it)
+        required: true
+        type: number
+      reason:
+        description: what was fixed (recorded in the operation; one line, at most 500 characters)
+        required: true
+        type: string
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+concurrency:
+  group: release-canary-resume-${{ inputs.repo }}
+  cancel-in-progress: false
+jobs:
+  resume:
+    runs-on: ubuntu-24.04
+    environment: release-executor   # the App's key is this environment's secret; main only
+    timeout-minutes: 10
+    permissions:
+      contents: write           # push this repo's release-state branch only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false   # the executor installs the one push credential
+      - uses: ./.github/actions/executor
+        with:
+          writes: "true"
+          client-id: ${{ vars.QQ_RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.QQ_RELEASE_PRIVATE_KEY }}
+      - name: resume the canary
+        env:
+          REPO: ${{ inputs.repo }}
+          OPENS: ${{ inputs.opens }}
+          REASON: ${{ inputs.reason }}
+          REQUESTED_BY: ${{ github.actor }} (triggered by ${{ github.triggering_actor }})
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          qqrelease canary resume --config .qq/infra-config --state .qq/state --publish \
+            --repo "$REPO" --opens "$OPENS" --reason "$REASON" \
+            --actor "$RUN_URL" --requested-by "$REQUESTED_BY" | tee -a "$GITHUB_STEP_SUMMARY"

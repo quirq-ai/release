@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 
 from qqrelease import executor
 from qqrelease.errors import ReleaseError
@@ -210,3 +211,34 @@ def manifest_json(store: Store, new: Pointer | None = None) -> str:
     doc = manifest(store, new)
     check_manifest(doc)
     return json.dumps(doc, sort_keys=True, indent=2) + "\n"
+
+
+ROLLBACK_TIME_SCHEMA = "qq-rollback-time/1"
+
+
+def _parse(t: str) -> datetime:
+    return datetime.fromisoformat(t.replace("Z", "+00:00"))
+
+
+def rollback_time(store: Store, op: Operation, requested_at: str, trigger: str, run_url: str = "",
+                  finished_at: str | None = None) -> Path:
+    """How long a rollback took, for the scorecard (item 38): from when it was asked for (the
+    workflow run's creation, or the soak's verdict) to when the channel and channels.json named the
+    previous value again. `rollbacks/<operation>.json` on release-state, schema qq-rollback-time/1.
+
+    The operation record cannot say this: its recorded_at and applied_at are one timestamp."""
+    finished_at = finished_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        seconds = round((_parse(finished_at) - _parse(requested_at)).total_seconds(), 1)
+    except ValueError:
+        raise ReleaseError(f"--requested-at {requested_at!r} is not an RFC 3339 time") from None
+    if seconds < 0:
+        raise ReleaseError(f"--requested-at {requested_at} is after the rollback finished ({finished_at})")
+    path = store.root / "rollbacks" / f"{op.key}.json"
+    doc = {"schema": ROLLBACK_TIME_SCHEMA, "repo": op.repo, "channel": op.ref.removeprefix("channels/"),
+           "from_commit": op.from_commit, "to_commit": op.to_commit, "operation": op.key,
+           "trigger": trigger, "run_url": run_url, "requested_at": requested_at,
+           "finished_at": finished_at, "seconds": seconds}
+    store.save({path: json.dumps(doc, sort_keys=True, indent=2) + "\n"},
+               f"rollback time {op.repo} {op.ref} {seconds:g} s ({op.key[:12]})")
+    return path

@@ -20,7 +20,7 @@ from qqgarden import backends as garden_backends
 from qqgarden.errors import GardenerError
 from qqgarden.postsubmit import parse_time
 
-from qqrelease import backends, canary, channels, config, executor, lkgr, report
+from qqrelease import backends, canary, channels, config, executor, health, lkgr, report, soak
 from qqrelease.errors import ReleaseError
 from qqrelease.store import Store
 
@@ -118,6 +118,13 @@ def _channel_move(args, plan, kind: str) -> int:
     op, ptr = channels.apply(store, mirror, op, at=args.now)
     print(f"{op.kind} {op.repo} {op.ref}: {op.from_commit[:12] or '(new)'} -> {ptr.commit[:12]} "
           f"{ptr.digest} (operation {op.key}, generation {ptr.generation}; target ref: {op.mirror})")
+    if kind == "rollback" and getattr(args, "requested_at", None):
+        try:   # the rollback has landed: a timing record that fails is a warning, never a failure
+            path = channels.rollback_time(store, op, args.requested_at, args.trigger, run_url=args.run_url)
+            took = json.loads(path.read_text())["seconds"]
+            print(f"rollback took {took:g} s from the request ({path.relative_to(store.root)})")
+        except ReleaseError as e:
+            print(f"::warning::the rollback landed, but its timing was not recorded: {e}", file=sys.stderr)
     return 0
 
 
@@ -171,6 +178,11 @@ def add_channel(sub) -> None:
     s.add_argument("--from", dest="from_commit", required=True, metavar="COMMIT",
                    help="the full commit the channel names now (channels.json); refused if it has moved, so "
                         "a re-run or a second dispatch never rolls back twice")
+    s.add_argument("--requested-at", help="RFC 3339 time the rollback was asked for (the workflow run's "
+                                          "creation): records rollbacks/<operation>.json with how long it took")
+    s.add_argument("--trigger", default="manual", choices=("manual", "drill"),
+                   help="why it ran, in the timing record")
+    s.add_argument("--run-url", default="")
     s.set_defaults(func=cmd_rollback)
     s = csub.add_parser("show", help="print channels.json: what every channel names")
     s.add_argument("--state", required=True)
@@ -215,7 +227,9 @@ def cmd_canary_finish(args) -> int:
     mirror = _mirror(args, cfg)
     plan = json.loads(Path(args.plan).read_text())
     date = _today(args)
-    held, rc = [], 0
+    held, rc, shipped, events = [], 0, [], []
+    policy = health.soak_policy(cfg)
+    slugs = {r.name: r.slug for r in config.repos(cfg)}
     lines = [f"# Canary {date}", "", "| Repo | Outcome | Commit | Digest | Why |", "|---|---|---|---|---|"]
     try:
         for item in plan:
@@ -228,13 +242,15 @@ def cmd_canary_finish(args) -> int:
                 stages = None
             try:
                 try:
-                    run = canary.finish(cfg, store, mirror, sel, stages, date, run_url=args.run_url, at=args.now)
+                    run = canary.finish(cfg, store, mirror, sel, stages, date, run_url=args.run_url, at=args.now,
+                                        events=events)
                 except ReleaseError:
                     raise
                 except Exception as e:  # a shape nothing foresaw: record it as no results, so it is counted
                     print(f"::warning::{sel.repo}: stage results unusable ({type(e).__name__}); "
                           "recorded as none", file=sys.stderr)
-                    run = canary.finish(cfg, store, mirror, sel, None, date, run_url=args.run_url, at=args.now)
+                    run = canary.finish(cfg, store, mirror, sel, None, date, run_url=args.run_url, at=args.now,
+                                        events=events)
             except Exception as e:      # one repo's failure never loses another repo's record or hold
                 rc = 2
                 print(f"::error::{sel.repo}: {type(e).__name__}: {e}", file=sys.stderr)
@@ -248,13 +264,112 @@ def cmd_canary_finish(args) -> int:
                              "digest": run.digest,
                              "stage": next((s["name"] for s in run.stages if s.get("ok") is False), "pipeline"),
                              "summary": f"Canary held for {run.repo}: {run.reason}"[:200]})
+            if run.outcome == "shipped" and policy is not None:
+                shipped.append({"repo": run.repo, "slug": slugs.get(run.repo, ""), "commit": run.commit,
+                                "digest": run.digest})
             why = " ".join(run.reason.replace("|", "/").split())
             lines.append(f"| {run.repo} | **{run.outcome}** | {run.commit[:12]} | {run.digest[:19]} | {why} |")
     finally:
         if args.held_out:
             Path(args.held_out).write_text(json.dumps(held, sort_keys=True) + "\n")
+        if args.shipped_out:
+            Path(args.shipped_out).write_text(json.dumps(shipped, sort_keys=True) + "\n")
+        _write_events(cfg, args.escalate_out, events)
     print("\n".join(lines))
     return rc
+
+
+def _write_events(cfg: dict, path: str | None, events: list[dict]) -> None:
+    """V1-REL-04: keep only the events postmortem.toml [escalation] sends to a person; the rest are
+    in the day's records and so in the daily report."""
+    if not path:
+        return
+    e = health.escalation(cfg)
+    keep = []
+    for ev in events if e is not None else []:
+        if ev["kind"] not in e["to_human"]:
+            continue
+        # The body quotes run reasons, which can carry product output: inert, line by line.
+        body = "\n".join(report._cell(line) for line in str(ev.get("body", "")).splitlines())
+        if ev.get("run_url"):
+            body += f"\n\nRun: {ev['run_url']}"
+        if e["notify"]:
+            body += "\n\ncc " + " ".join("@" + n.lstrip("@") for n in e["notify"])
+        keep.append({**ev, "body": body + "\n\n_Filed by the canary workflow (infra-config postmortem.toml "
+                     "[escalation], V1-REL-04)._", "label": e["label"], "notify": e["notify"]})
+    Path(path).write_text(json.dumps(keep, sort_keys=True) + "\n")
+
+
+def cmd_canary_soak(args) -> int:
+    """The soak on a worker: deploy and probe the shipped commit for the soak window; writes
+    <out>/soak.json whatever happens."""
+    cfg = config.load(Path(args.config))
+    policy = health.soak_policy(cfg)
+    if policy is None:
+        raise ReleaseError("health.toml [canary] sets no soak (the pinned infra-config predates V1-CFG-02)")
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    doc = soak.run_soak(cfg, policy, args.repo, args.commit, Path(args.src), out, args.toolchain)
+    (out / "soak.json").write_text(json.dumps(doc, sort_keys=True, indent=2) + "\n")
+    for r in doc["rounds"]:
+        state = "PASS" if r["deploy_ok"] and r["probe_ok"] else ("NOT RUN" if not r["ran"] else "FAIL")
+        first = r["detail"].splitlines()[0] if r["detail"] else ""
+        print(f"{state} round {r['round']} {r['at']} {first}")
+    return 0
+
+
+def cmd_canary_soak_finish(args) -> int:
+    """Judge each shipped canary's soak, under the executor's lock: declare it good, or roll it back."""
+    cfg = config.load(Path(args.config))
+    store = Store(args.state, push=args.publish)
+    mirror = _mirror(args, cfg)
+    shipped = json.loads(Path(args.shipped).read_text())
+    date = _today(args)
+    held, events, rc = [], [], 0
+    lines = [f"# Canary soak {date}", "", "| Repo | Soak | Commit | Detail |", "|---|---|---|---|"]
+    try:
+        for item in shipped:
+            repo, commit = str(item["repo"]), str(item["commit"])
+            f = Path(args.soak_dir) / repo / "soak.json"
+            try:                        # written where product code runs: any shape is "no results"
+                doc = json.loads(f.read_text()) if f.is_file() else None
+            except Exception:
+                doc = None
+            try:
+                result = soak.finish_soak(cfg, store, mirror, repo, commit, date, doc, run_url=args.run_url,
+                                          at=args.now, events=events)
+            except Exception as e:
+                rc = 2
+                print(f"::error::{repo}: {type(e).__name__}: {e}", file=sys.stderr)
+                lines.append(f"| {repo} | **error** | {commit[:12]} | {' '.join(str(e).replace('|', '/').split())} |")
+                continue
+            if result["outcome"] == "failed":
+                rec = json.loads(canary.run_path(store, repo, date).read_text())
+                held.append({"repo": repo, "commit": commit, "previous": str(rec.get("previous", "")),
+                             "digest": str(rec.get("digest", "")), "stage": "soak",
+                             "summary": f"Canary soak failed for {repo}: {rec.get('reason', '')}"[:200]})
+                if result.get("rollback_error"):
+                    rc = 2
+            detail = " ".join(str(result.get("detail", "")).replace("|", "/").split())
+            word = "rolled back" if result.get("rolled_back") else result["outcome"]
+            lines.append(f"| {repo} | **{word}** | {commit[:12]} | {detail} |")
+    finally:
+        if args.held_out:
+            Path(args.held_out).write_text(json.dumps(held, sort_keys=True) + "\n")
+        _write_events(cfg, args.escalate_out, events)
+    print("\n".join(lines))
+    return rc
+
+
+def cmd_canary_resume(args) -> int:
+    """Resume a canary the circuit breaker paused."""
+    store = Store(args.state, push=args.publish)
+    if args.repo not in canary.canary_repos(config.load(Path(args.config))):
+        raise ReleaseError(f"{args.repo!r} is not a canary repo in infra-config")
+    outcome, key = soak.resume(store, args.repo, args.reason, args.opens, actor=args.actor,
+                               requested_by=args.requested_by)
+    print(f"{outcome}: {args.repo} canary ({key[:12]}); the next canary run selects it again")
+    return 0
 
 
 def cmd_canary_missing(args) -> int:
@@ -266,7 +381,7 @@ def cmd_canary_missing(args) -> int:
 def cmd_canary_postmortem(args) -> int:
     store = Store(args.state)
     found = [r for r in canary.runs_on(store, args.repo, _today(args))
-             if r.get("outcome") == "held" and (not args.commit or r.get("commit") == args.commit)]
+             if r.get("outcome") in ("held", "rolled-back") and (not args.commit or r.get("commit") == args.commit)]
     if not found:
         raise ReleaseError(f"no held canary run for {args.repo} {args.commit[:12]} on {_today(args)}")
     run = canary.CanaryRun.from_dict(found[0])
@@ -334,9 +449,39 @@ def add_canary(sub) -> None:
     s.add_argument("--plan", required=True, help="the JSON `canary plan` wrote")
     s.add_argument("--stages-dir", required=True, help="holds <repo>/stages.json from each worker")
     s.add_argument("--held-out", help="write the held canaries here, as JSON")
+    s.add_argument("--shipped-out", help="write the shipped canaries the soak must judge here, as JSON")
+    s.add_argument("--escalate-out", help="write the events that reach a person here, as JSON")
     s.add_argument("--run-url", default="")
     s.add_argument("--date")
     s.set_defaults(func=cmd_canary_finish)
+    s = csub.add_parser("soak", help="the soak (V1-REL-01) on a worker: deploy and probe for the window")
+    s.add_argument("--config", required=True)
+    s.add_argument("--repo", required=True)
+    s.add_argument("--commit", required=True)
+    s.add_argument("--src", required=True, help="a checkout of --commit")
+    s.add_argument("--out", required=True, help="results directory; soak.json goes here")
+    s.add_argument("--toolchain", action="append", default=[], metavar="NAME=ROOT")
+    s.set_defaults(func=cmd_canary_soak)
+    s = csub.add_parser("soak-finish", help="judge the soak: declare the canary good or roll it back")
+    _common(s)
+    s.add_argument("--shipped", required=True, help="the JSON `canary finish --shipped-out` wrote")
+    s.add_argument("--soak-dir", required=True, help="holds <repo>/soak.json from each worker")
+    s.add_argument("--held-out", help="write the failed soaks here, as JSON")
+    s.add_argument("--escalate-out", help="write the events that reach a person here, as JSON")
+    s.add_argument("--run-url", default="")
+    s.add_argument("--date")
+    s.set_defaults(func=cmd_canary_soak_finish)
+    s = csub.add_parser("resume", help="resume a canary the circuit breaker paused")
+    s.add_argument("--config", required=True)
+    s.add_argument("--state", required=True)
+    s.add_argument("--publish", action="store_true", help="push release-state")
+    s.add_argument("--repo", required=True)
+    s.add_argument("--reason", required=True, help="why it may run again (recorded)")
+    s.add_argument("--opens", type=int, required=True, metavar="N",
+                   help="the breaker record's `opens`: names the pause, so an old dispatch is refused")
+    s.add_argument("--actor", default="local", help="where it ran: a workflow run URL, or local")
+    s.add_argument("--requested-by", default="local", help="who asked: the dispatching account(s)")
+    s.set_defaults(func=cmd_canary_resume)
     s = csub.add_parser("release-hold", help="release a held canary commit so the next canary builds it")
     s.add_argument("--config", required=True)
     s.add_argument("--state", required=True)

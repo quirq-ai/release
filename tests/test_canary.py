@@ -420,6 +420,10 @@ def test_errors_that_never_judge_a_commit_end_in_a_hold(world, config_root):
 
 def test_stage_results_of_any_shape_are_counted_never_a_crash(world, config_root, tmp_path):
     cfg, store, mirror, repo, shas = world
+    # Three holds in a row: without the circuit breaker (tests/test_soak.py), which would pause the third.
+    for k in ("soak_minutes", "soak_probe_interval_minutes", "soak_signals", "on_soak_failure",
+              "breaker_failed_canaries"):
+        cfg["health"]["canary"].pop(k, None)
     lkgr_to(store, mirror, repo, shas[1])
     shapes = ({"repo": repo, "commit": shas[1], "stages": [{"name": 5, "ok": True}]},
               {"repo": repo, "commit": shas[1], "stages": 5}, [1, 2])
