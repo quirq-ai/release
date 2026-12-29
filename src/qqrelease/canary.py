@@ -158,6 +158,18 @@ def held_path(store: Store, repo: str, commit: str) -> Path:
     return store.root / "canary" / repo / "held" / f"{commit}.json"
 
 
+def failed_soak(store: Store, repo: str, commit: str) -> bool:
+    """Held after it shipped, because its soak failed (and not released): a bad canary a rollback
+    must never land on. A hold at any other stage (a flaky build, a runner fault) says nothing about
+    the canary that shipped earlier from the same commit. An unreadable hold counts."""
+    if not is_held(store, repo, commit):
+        return False
+    try:
+        return json.loads(held_path(store, repo, commit).read_text()).get("stage") == "soak"
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
 def is_held(store: Store, repo: str, commit: str) -> bool:
     """Held and not released: a hold record with no `state`, from before releases existed, holds."""
     p = held_path(store, repo, commit)

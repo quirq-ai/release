@@ -166,10 +166,16 @@ def plan_rollback(cfg: dict, store: Store, repo: str, channel: str, reason: str 
         raise ReleaseError(f"{repo} {channel} names {cur.commit[:12]}, not {from_commit[:12]}: it has moved "
                            "(or this rollback already ran), so not rolling back")
     from qqrelease import canary      # canary imports this module
-    prev = rollback_target(cur, held=lambda c: COMMIT.fullmatch(str(c)) is not None
-                           and canary.is_held(store, repo, str(c)))
+    def bad(c) -> bool:
+        return COMMIT.fullmatch(str(c)) is not None and canary.failed_soak(store, repo, str(c))
+    prev = rollback_target(cur, held=bad)
     if prev is None:
-        raise ReleaseError(f"{repo} {channel} has no previous value to roll back to")
+        skipped = sorted({h["commit"][:12] for h in cur.history if h["commit"] != cur.commit and bad(h["commit"])})
+        raise ReleaseError(
+            f"{repo} {channel} has no previous value to roll back to"
+            + (f" (skipped, held after a failed soak: {', '.join(skipped)})" if skipped else "")
+            + ". Ship a fixed commit (lkgr moves on), or release an earlier commit's hold with the "
+            "canary-release-hold workflow and roll back again")
     if not COMMIT.fullmatch(str(prev["commit"])) or not DIGEST.fullmatch(str(prev["digest"])):
         # Checked before the ref moves, not after: history written before these rules existed.
         raise ReleaseError(f"{repo} {channel}'s previous value {prev['commit']!r} {prev['digest']!r} is "
