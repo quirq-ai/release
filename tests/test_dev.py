@@ -117,3 +117,73 @@ def test_a_rolled_back_canary_counts_against_canary_deploy(ready):
     rec_path.write_text(json.dumps(rec))
     ev = dev.evidence(cfg, store, repo, NOW)
     assert "health signal canary-deploy" in failing(ev)
+
+
+# --- audit 2026-12-29 (release #108) ---------------------------------------------------------------
+
+def _set_pointer(store, repo, ref, **kw):
+    from qqrelease.operations import Pointer
+    ptr = store.pointer(repo, ref)
+    store.save({store.pointer_path(repo, ref): Pointer(**{**ptr.to_dict(), **kw}).to_json()}, f"test {ref}")
+
+
+def test_the_clean_soak_must_be_of_the_artifact_canary_serves(ready):
+    cfg, store, mirror, repo, shas = ready
+    # The same commit shipped again with another digest, its soak not judged yet.
+    canary.finish(cfg, store, mirror, canary.Selection(repo, "build", shas[2], shas[1]),
+                  passed(repo, shas[2], digest="sha256:" + "b" * 64), "2026-10-04", at="2026-10-04T09:00:00Z")
+    assert "clean soak" in failing(dev.evidence(cfg, store, repo, NOW))
+
+
+def test_a_clean_soak_of_another_artifact_is_not_this_ones(ready):
+    """The clean-soak check alone: the newest ship's record names another digest than the channel."""
+    cfg, store, _, repo, shas = ready
+    p = canary.run_path(store, repo, "2026-10-04")
+    rec = json.loads(p.read_text())
+    rec["digest"] = "sha256:" + "c" * 64
+    p.write_text(json.dumps(rec))
+    assert failing(dev.evidence(cfg, store, repo, NOW)) == ["clean soak"]
+
+
+def test_a_second_ship_with_a_missing_soak_breaks_the_streak(ready):
+    cfg, store, mirror, repo, shas = ready
+    canary.finish(cfg, store, mirror, canary.Selection(repo, "build", shas[2], shas[1]),
+                  passed(repo, shas[2], digest="sha256:" + "b" * 64), "2026-10-04", at="2026-10-04T09:00:00Z")
+    soak.finish_soak(cfg, store, mirror, repo, shas[2], "2026-10-04",
+                     soak_doc(repo, shas[2], rounds(cfg, repo, n=2)), at="2026-10-04T09:00:00Z")
+    got = failing(dev.evidence(cfg, store, repo, NOW))
+    assert "clean soak" in got and "3 green canaries in a row" in got
+
+
+def test_a_canary_rolled_back_by_hand_is_not_green(ready):
+    cfg, store, mirror, repo, shas = ready
+    channels.apply(store, mirror, channels.plan_rollback(cfg, store, repo, "canary", "by hand", from_commit=shas[2]))
+    ev = dev.evidence(cfg, store, repo, NOW)
+    assert not ev.ready and ev.commit == shas[1]
+    assert "3 green canaries in a row" in failing(ev)
+
+
+def test_dev_refuses_a_commit_it_was_rolled_back_from(ready):
+    cfg, store, _, repo, shas = ready
+    _set_pointer(store, repo, "channels/dev", commit=shas[0], digest="sha256:" + "a" * 64,
+                 rolled_back=[{"commit": shas[2], "digest": "sha256:" + "a" * 64}])
+    assert "never rolled back from dev" in failing(dev.evidence(cfg, store, repo, NOW))
+
+
+def test_a_new_artifact_of_the_same_commit_is_a_new_canary(ready):
+    cfg, store, _, repo, shas = ready
+    can = store.pointer(repo, "channels/canary")
+    _set_pointer(store, repo, "channels/dev", commit=shas[2], digest=can.digest)
+    assert "a new canary" in failing(dev.evidence(cfg, store, repo, NOW))
+    _set_pointer(store, repo, "channels/dev", commit=shas[2], digest="sha256:" + "f" * 64)
+    assert "a new canary" not in failing(dev.evidence(cfg, store, repo, NOW))
+
+
+def test_no_ops_are_no_data_for_the_ci_signals(ready):
+    cfg = ready[0]
+    noop = {"date": "2026-10-05", "outcome": "noop", "finished_at": "2026-10-05T08:00:00Z"}
+    ok, detail = dev._signal(cfg, "canary-deploy", ready[3], [noop], NOW)
+    assert not ok and "no data" in detail
+    ok, _ = dev._signal(cfg, "canary-deploy", ready[3], [noop], NOW,
+                        candidate={"outcome": "shipped", "date": "2026-10-04", "stages": []})
+    assert ok

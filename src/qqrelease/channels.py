@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
+from typing import Callable
 
 from qqrelease import executor
 from qqrelease.errors import ReleaseError
@@ -117,10 +118,14 @@ def plan_promote(cfg: dict, store: Store, repo: str, channel: str, commit: str, 
                          reason=reason or f"promote {src} {commit[:12]} to {channel}", actor=actor)
 
 
-def rollback_target(cur: Pointer) -> dict | None:
-    """The newest earlier value that differs from the current one and was never rolled back from."""
-    bad = {(b["commit"], b["digest"]) for b in cur.rolled_back} | {(cur.commit, cur.digest)}
-    return next((h for h in cur.history if (h["commit"], h["digest"]) not in bad), None)
+def rollback_target(cur: Pointer, held: Callable[[str], bool] = lambda commit: False) -> dict | None:
+    """The newest earlier value with another commit than the current one, never rolled back from and
+    not held (`held(commit)`: a canary hold, such as a failed soak whose own rollback failed).
+
+    Another digest of the same commit is not a rollback: the same source rebuilt is the same bad
+    change, so a rollback that only swapped the artifact would leave the bad commit serving."""
+    bad = {b["commit"] for b in cur.rolled_back} | {cur.commit}
+    return next((h for h in cur.history if h["commit"] not in bad and not held(h["commit"])), None)
 
 
 def named_since(store: Store, ptr: Pointer, commit: str) -> bool:
@@ -160,7 +165,9 @@ def plan_rollback(cfg: dict, store: Store, repo: str, channel: str, reason: str 
     if from_commit is not None and cur.commit != from_commit:
         raise ReleaseError(f"{repo} {channel} names {cur.commit[:12]}, not {from_commit[:12]}: it has moved "
                            "(or this rollback already ran), so not rolling back")
-    prev = rollback_target(cur)
+    from qqrelease import canary      # canary imports this module
+    prev = rollback_target(cur, held=lambda c: COMMIT.fullmatch(str(c)) is not None
+                           and canary.is_held(store, repo, str(c)))
     if prev is None:
         raise ReleaseError(f"{repo} {channel} has no previous value to roll back to")
     if not COMMIT.fullmatch(str(prev["commit"])) or not DIGEST.fullmatch(str(prev["digest"])):

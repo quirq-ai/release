@@ -62,27 +62,41 @@ JUDGED = ("shipped", "held", "rolled-back")
 
 
 def _runs(store: Store, repo: str) -> list[dict]:
-    """Each day's top-level canary record, newest first, errors left out (the pipeline failed, so the
-    day says nothing). A no-op still says the canary ran."""
+    """Every canary ship, hold and no-op recorded, newest first: each day's later runs, its top record,
+    then its earlier ones (canary.finish files a second run of the day under `later`, and a hold moves
+    the record that was on top under `earlier`). Errors are left out (the pipeline failed, so the run
+    says nothing); a no-op still says the canary ran."""
     d = store.root / "canary" / repo / "runs"
     out = []
     for p in sorted(d.glob("*.json"), reverse=True)[:DAYS_READ] if d.is_dir() else []:
         try:
-            run = json.loads(p.read_text())
+            rec = json.loads(p.read_text())
+            if not isinstance(rec, dict):
+                raise ValueError("not an object")
         except (OSError, ValueError):
             out.append({"date": p.stem, "outcome": "unreadable"})
             continue
-        if isinstance(run, dict) and run.get("outcome") != "error":
-            out.append(run)
+        top = {k: v for k, v in rec.items() if k not in ("earlier", "later")}
+        later = [e for e in rec.get("later") or [] if isinstance(e, dict)]
+        earlier = [e for e in rec.get("earlier") or [] if isinstance(e, dict)]
+        for run in list(reversed(later)) + [top] + list(reversed(earlier)):
+            if run.get("outcome") != "error":
+                out.append({"date": p.stem, **run})
     return out
 
 
-def _clean(run: dict) -> bool:
+def _clean(run: dict, rolled_back: set[str] = frozenset()) -> bool:
+    """A ship whose soak was judged clean, and that channels/canary was never rolled back from since
+    (a person or a drill can roll back a clean canary: it is not green then)."""
     s = run.get("soak")
-    return run.get("outcome") == "shipped" and isinstance(s, dict) and s.get("outcome") == "clean"
+    return (run.get("outcome") == "shipped" and isinstance(s, dict) and s.get("outcome") == "clean"
+            and run.get("commit") not in rolled_back)
 
 
-def _signal(cfg: dict, name: str, repo: str, runs: list[dict], now: datetime) -> tuple[bool, str]:
+def _signal(cfg: dict, name: str, repo: str, runs: list[dict], now: datetime,
+            candidate: dict | None = None) -> tuple[bool, str]:
+    """Judge a CI health signal over the deploys of its window plus the candidate's own ship (its soak
+    is the newest data on it, even when it shipped before the window began)."""
     s = health.signal(cfg, name)
     if s is None or repo not in s.get("repos", []):
         return False, f"{name}: not a health.toml signal for {repo} (missing signal: hold)"
@@ -99,6 +113,16 @@ def _signal(cfg: dict, name: str, repo: str, runs: list[dict], now: datetime) ->
             window.append(r)
     if not window:
         return False, f"{name}: the canary did not run in the last {s['window_hours']} h (missing signal: hold)"
+    # Only deploys say anything about these signals: no-ops carry no data. A window of no-ops (the
+    # usual case, since a canary must be min_soak_hours old) is judged on the candidate's own ship.
+    window = [r for r in window if r.get("outcome") in ("shipped", "rolled-back")
+              or (r.get("outcome") == "held" and any(st.get("name") in ("deploy-probe", "soak")
+                                                     for st in r.get("stages", []) if isinstance(st, dict)))]
+    if candidate is not None and not any(r is candidate for r in window):
+        window.append(candidate)
+    if not window:
+        return False, (f"{name}: nothing was deployed in the last {s['window_hours']} h and no ship of the "
+                       "candidate was found, so there is no data (missing signal: hold)")
     if name == "canary-deploy":
         bad = sum(1 for r in window if r.get("outcome") == "rolled-back"
                   or any(st.get("name") == "deploy-probe" and st.get("ok") is False for st in r.get("stages", [])))
@@ -135,11 +159,15 @@ def evidence(cfg: dict, store: Store, repo: str, now: datetime | None = None,
     if any(b.get("commit") == can.commit for b in dev.rolled_back):
         check("never rolled back from dev", False, f"dev was rolled back from {can.commit[:12]}")
     runs = _runs(store, repo)
+    gone = {b.get("commit") for b in can.rolled_back}
     judged = [r for r in runs if r.get("outcome") in JUDGED or r.get("outcome") == "unreadable"]
+    # The newest ship of the canary's commit is the one channels/canary serves: its own soak must be
+    # clean, and it must have built the artifact the channel names (a same-day re-ship has another).
     mine = next((r for r in judged if r.get("commit") == can.commit), None)
-    check("clean soak", mine is not None and _clean(mine),
-          "soak clean: " + str(mine["soak"].get("detail", "")) if mine is not None and _clean(mine)
-          else f"no clean soak recorded for {can.commit[:12]} (missing signal: hold)")
+    ok = mine is not None and _clean(mine, gone) and mine.get("digest") == can.digest
+    check("clean soak", ok,
+          "soak clean: " + str(mine["soak"].get("detail", "")) if ok
+          else f"no clean soak recorded for {can.commit[:12]} {can.digest[:19]} (missing signal: hold)")
     hours = float(rules.get("min_soak_hours", 0))
     try:
         age = (now - _time(can.updated_at)).total_seconds() / 3600
@@ -150,13 +178,13 @@ def evidence(cfg: dict, store: Store, repo: str, now: datetime | None = None,
     need = int(rules.get("min_consecutive_green", 1))
     streak = 0
     for r in judged:
-        if not _clean(r):
+        if not _clean(r, gone):
             break
         streak += 1
     check(f"{need} green canaries in a row", streak >= need,
           f"the last {streak} judged canaries shipped with a clean soak (channels.toml min_consecutive_green = {need})")
     for name in rules.get("health_signals", []):
-        ok, detail = _signal(cfg, name, repo, runs, now)
+        ok, detail = _signal(cfg, name, repo, runs, now, candidate=mine)
         check(f"health signal {name}", ok, detail)
     ev.open_records = [r for r in (open_records or []) if repo in str(r.get("title", ""))]
     # TODO(suraj): plan §5.8 says dev takes a canary with "no open failure record". Records do not
