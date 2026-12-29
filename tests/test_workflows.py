@@ -123,7 +123,10 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 # environment, which only main can use).
 WRITERS = {("lkgr.yml", "lkgr"), ("canary.yml", "finish"), ("canary.yml", "report"),
            ("channel-rollback.yml", "rollback"), ("canary-release-hold.yml", "release-hold"),
-           ("canary.yml", "soak-finish"), ("canary-resume.yml", "resume")}
+           ("canary.yml", "soak-finish"), ("canary-resume.yml", "resume"), ("dev-promotion.yml", "promote")}
+# Jobs that only wait for a person in another environment (dev's required reviewers): no permissions,
+# no key, no executor, nothing to write with.
+APPROVALS = {("dev-promotion.yml", "approve")}
 KEY = "${{ secrets.QQ_RELEASE_PRIVATE_KEY }}"
 
 
@@ -143,12 +146,27 @@ def writes(step) -> bool:
 
 def test_only_the_writer_jobs_run_in_the_release_executor_environment():
     found = {k for k, job in jobs() if "environment" in job}
-    assert found == WRITERS
+    assert found == WRITERS | APPROVALS
+    for k, job in jobs():
+        if k in APPROVALS:
+            assert job["permissions"] == {} and job["environment"] != "release-executor", k
+            assert not [s for s in job["steps"] if "uses" in s], k
+            assert "secrets." not in yaml.safe_dump(job), k
     # And the writers are exactly the jobs that run the executor with writes on.
     writers = {k for k, job in jobs() for s in job.get("steps", [])
               if is_executor(s) and writes(s)}
     assert writers == WRITERS
     assert all(job["environment"] == "release-executor" for k, job in jobs() if k in WRITERS)
+
+
+def test_dev_promotion_is_off_until_turned_on():
+    """V1-REL-03 stays off until suraj turns the dev channel on (V1-CFG-01): every job hangs off the
+    evidence job, which runs only with QQ_DEV_PROMOTION = on, and promote needs a person's approval."""
+    wf = yaml.safe_load((WORKFLOWS / "dev-promotion.yml").read_text())["jobs"]
+    assert wf["evidence"]["if"] == "vars.QQ_DEV_PROMOTION == 'on'"
+    assert wf["approve"]["needs"] == "evidence" and set(wf["promote"]["needs"]) == {"evidence", "approve"}
+    run = "\n".join(s.get("run", "") for s in wf["promote"]["steps"])
+    assert "actions/runs/$GITHUB_RUN_ID/approvals" in run and "--approvals approvals.json" in run
 
 
 def test_writer_jobs_install_their_own_credential_and_upload_nothing():
