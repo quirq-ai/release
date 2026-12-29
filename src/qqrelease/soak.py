@@ -139,11 +139,11 @@ def judge_soak(cfg: dict, policy: SoakPolicy, repo: str, commit: str, doc) -> tu
 
 
 def _shipped_entry(rec: dict, commit: str) -> tuple[str, int]:
-    """Where the day's record keeps the ship of `commit`: ("top", -1), or ("later" | "earlier", index).
-    A second canary shipped on the same day is filed under `later` (canary.finish), and a hold the
-    same day moves the record that was on top under `earlier`: either ship is still soaked. When the
-    commit shipped more than once that day (a re-run of finish), the newest ship with no verdict yet
-    comes first, then the newest judged one."""
+    """Where the day's record keeps the newest ship of `commit`: ("top", -1), or ("later" | "earlier",
+    index). A second canary shipped on the same day is filed under `later` (canary.finish), and a hold
+    the same day moves the record that was on top under `earlier`: either ship is still soaked. When
+    the commit shipped more than once that day (a re-run of finish), only the newest ship counts: an
+    older one that was never judged never hides the newer one's verdict."""
     def ours(e) -> bool:
         return (isinstance(e, dict) and e.get("commit") == commit
                 and (e.get("outcome") == "shipped" or isinstance(e.get("soak"), dict)))
@@ -153,11 +153,7 @@ def _shipped_entry(rec: dict, commit: str) -> tuple[str, int]:
     # Newest first: later (newest at the end), the top record, then earlier (newest at the end).
     order = ([("later", i) for i in range(len(lst("later")) - 1, -1, -1)] + [("top", -1)]
              + [("earlier", i) for i in range(len(lst("earlier")) - 1, -1, -1)])
-    found = [(w, i) for w, i in order if ours(rec if w == "top" else lst(w)[i])]
-    for w, i in found:
-        if not isinstance((rec if w == "top" else lst(w)[i]).get("soak"), dict):
-            return w, i
-    return found[0] if found else ("", -1)
+    return next(((w, i) for w, i in order if ours(rec if w == "top" else lst(w)[i])), ("", -1))
 
 
 def _to_top(rec: dict, where: str, i: int) -> dict:
@@ -181,7 +177,7 @@ def _untested(repo: str, commit: str, date: str, run_url: str, detail: str) -> d
     return _event("untested-canary", repo, commit, date, run_url,
                   f"The soak of {commit[:12]} could not judge it ({detail}). Nothing was rolled back, and "
                   f"channels/canary keeps serving a canary nobody could test; it is never promoted to dev. "
-                  f"Look at the run, then rerun the soak's failed jobs or roll {repo} canary back by hand "
+                  f"Look at the run, then re-run its soak job (and soak-finish after it), or roll {repo} canary back by hand "
                   f"with the channel-rollback workflow (channel canary, from {commit}).")
 
 
@@ -250,7 +246,8 @@ def finish_soak(cfg: dict, store: Store, mirror, repo: str, commit: str, date: s
     channels.settle(store, mirror, repo, canary.CHANNEL, at=at)
     cur = store.pointer(repo, channels.ref_of(canary.CHANNEL))
     landed = store.op(cur.op) if cur.op and cur.commit != commit else None
-    if not (landed is not None and landed.kind == "rollback" and landed.from_commit == commit):
+    if not (landed is not None and landed.kind == "rollback" and landed.from_commit == commit
+            and landed.to_commit != commit):
         landed = None
     if outcome == "clean" and cur.commit != commit:
         # Rolled back (a drill, a person) while it soaked: never declare it good for dev.
@@ -284,7 +281,9 @@ def finish_soak(cfg: dict, store: Store, mirror, repo: str, commit: str, date: s
                 op = channels.plan_rollback(cfg, store, repo, canary.CHANNEL,
                                             reason=canary._clip(f"soak failed {date}: {detail}", 500),
                                             actor=mirror.actor(), from_commit=commit)
-                op, _ = channels.apply(store, mirror, op, at=at)
+                op, ptr = channels.apply(store, mirror, op, at=at)
+                if ptr.commit == commit:     # never: rollback_target skips this commit; checked anyway
+                    raise ReleaseError(f"the rollback left channels/canary on {commit[:12]}")
                 soak.update(operation=op.key, rolled_back=True)
                 try:
                     channels.rollback_time(store, op, at, "soak", run_url=run_url)
@@ -434,7 +433,7 @@ def resume(store: Store, repo: str, reason: str, opens: int, actor: str = "local
     return "resumed", key
 
 
-def verdict(store: Store, repo: str, commit: str, days: int = 60) -> dict | None:
+def verdict(store: Store, repo: str, commit: str, days: int = 400) -> dict | None:
     """The newest soak verdict recorded for `commit` in the repo's canary records (any day, any ship
     of the day), or None when it was never judged."""
     d = store.root / "canary" / repo / "runs"
