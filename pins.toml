@@ -3,7 +3,7 @@
 
 [infra-config]
 source = "https://github.com/quirq-ai/infra-config"
-commit = "a698da40d6ef9a3d79ccd9393417f094ec935123"   # main after #6
+commit = "3028142b00c5c1d4014e209ec56f3631a455532b"   # main after #45: soak, breaker, escalation (untested-canary reaches a person)
 
 [gate]
 source = "https://github.com/quirq-ai/gate"

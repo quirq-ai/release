@@ -893,3 +893,144 @@ def test_a_canary_soaked_long_ago_is_still_judged(v1):
         d = f"2026-{3 + i // 28:02d}-{1 + i % 28:02d}"
         canary.finish(cfg, store, mirror, canary.select(cfg, store, repo), None, d)
     assert soak.verdict(store, repo, shas[0])["outcome"] == "clean"
+
+
+# --- audit 2026-12-29 (release #109) ---------------------------------------------------------------
+
+def _hold(store, repo, commit, stage, date="2026-10-05"):
+    sel = canary.Selection(repo, "build", commit, "")
+    store.save({canary.held_path(store, repo, commit): canary._hold_record(store, sel, date, stage, "", "")}, "hold")
+
+
+def test_only_a_failed_soak_keeps_a_rollback_off_an_earlier_canary(v1):
+    cfg, store, mirror, repo, shas = v1
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
+    ship(cfg, store, mirror, repo, shas[1], "2026-10-05")
+    soak.finish_soak(cfg, store, mirror, repo, shas[1], "2026-10-05", soak_doc(repo, shas[1], rounds(cfg, repo)))
+    _hold(store, repo, shas[1], "build")            # a later rebuild of B was held: a flaky build
+    ship(cfg, store, mirror, repo, shas[2], "2026-10-06")
+    soak.finish_soak(cfg, store, mirror, repo, shas[2], "2026-10-06", soak_doc(repo, shas[2], rounds(cfg, repo, bad={1})))
+    assert store.pointer(repo, "channels/canary").commit == shas[1]
+    assert canary.failed_soak(store, repo, shas[2]) and not canary.failed_soak(store, repo, shas[1])
+
+
+def test_with_no_rollback_target_the_alert_says_what_works(v1):
+    cfg, store, mirror, repo, shas = v1
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
+    ship(cfg, store, mirror, repo, shas[1], "2026-10-05")
+    _hold(store, repo, shas[0], "soak", "2026-10-04")          # A failed its own soak earlier
+    events = []
+    got = soak.finish_soak(cfg, store, mirror, repo, shas[1], "2026-10-05",
+                           soak_doc(repo, shas[1], rounds(cfg, repo, bad={1})), events=events)
+    assert not got["rolled_back"] and shas[0][:12] in got["rollback_error"]
+    assert "canary-release-hold" in got["rollback_error"]
+    body = next(e["body"] for e in events if e["kind"] == "failed-rollback")
+    assert "no previous value" in body and "canary-release-hold" in body and "fixed commit" in body
+
+
+def test_the_newest_ship_decides_the_verdict(v1):
+    from qqrelease import report
+    cfg, store, mirror, repo, shas = v1
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
+    soak.finish_soak(cfg, store, mirror, repo, shas[0], "2026-10-04", soak_doc(repo, shas[0], rounds(cfg, repo)))
+    canary.finish(cfg, store, mirror, canary.Selection(repo, "build", shas[0], ""),
+                  passed(repo, shas[0], digest="sha256:" + "b" * 64), "2026-10-05")   # re-shipped, new artifact
+    assert soak.verdict(store, repo, shas[0]) is None
+    assert "Serving a canary no soak judged clean" in report.build(cfg, store, "2026-10-05", [])
+
+
+def test_a_rollback_onto_the_same_commit_is_never_taken_as_done(v1, monkeypatch):
+    """The two backups of the target rule: the rollback left the commit serving, and a landed
+    rollback that did not change the commit is not this soak's."""
+    cfg, store, mirror, repo, shas = v1
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
+    canary.finish(cfg, store, mirror, canary.Selection(repo, "build", shas[0], ""),
+                  passed(repo, shas[0], digest="sha256:" + "b" * 64), "2026-10-05")
+    monkeypatch.setattr(channels, "rollback_target",
+                        lambda cur, held=None: next(h for h in cur.history if h["commit"] == cur.commit))
+    got = soak.finish_soak(cfg, store, mirror, repo, shas[0], "2026-10-05",
+                           soak_doc(repo, shas[0], rounds(cfg, repo, bad={1})))
+    assert not got["rolled_back"] and "left channels/canary on" in got["rollback_error"]
+    monkeypatch.undo()
+    again = soak.finish_soak(cfg, store, mirror, repo, shas[0], "2026-10-05", None)
+    assert not again["rolled_back"]
+
+
+# --- audit 2026-12-30 (release #112): the mutations the tests above let through -----------------------
+
+def test_dev_reads_a_ship_older_than_sixty_days_of_records(v1):
+    from qqrelease import dev
+    cfg, store, mirror, repo, shas = v1
+    ship(cfg, store, mirror, repo, shas[0], "2026-01-04")
+    for i in range(70):            # 70 later no-op days
+        d = f"2026-{3 + i // 28:02d}-{1 + i % 28:02d}"
+        canary.finish(cfg, store, mirror, canary.select(cfg, store, repo), None, d)
+    assert any(r.get("commit") == shas[0] and r.get("outcome") == "shipped" for r in dev._runs(store, repo))
+
+
+def test_the_verdict_of_a_second_ship_that_day_is_its_own(v1):
+    cfg, store, mirror, repo, shas = v1
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-05")
+    soak.finish_soak(cfg, store, mirror, repo, shas[0], "2026-10-05", soak_doc(repo, shas[0], rounds(cfg, repo)))
+    ship(cfg, store, mirror, repo, shas[1], "2026-10-05")       # filed under `later`, not judged yet
+    assert soak.verdict(store, repo, shas[1]) is None
+    soak.finish_soak(cfg, store, mirror, repo, shas[1], "2026-10-05", soak_doc(repo, shas[1], rounds(cfg, repo)))
+    assert soak.verdict(store, repo, shas[1])["outcome"] == "clean"
+
+
+def test_an_unreadable_hold_keeps_a_rollback_off_its_commit(v1):
+    cfg, store, mirror, repo, shas = v1
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
+    ship(cfg, store, mirror, repo, shas[1], "2026-10-05")
+    store.save({canary.held_path(store, repo, shas[0]): "{not json"}, "a damaged hold")
+    assert canary.failed_soak(store, repo, shas[0])
+    with pytest.raises(ReleaseError, match=f"skipped, held after a failed soak: {shas[0][:12]}"):
+        channels.plan_rollback(cfg, store, repo, "canary", from_commit=shas[1])
+
+
+def test_the_no_target_error_never_lists_the_commit_being_rolled_back(v1):
+    """A re-ship of the same commit leaves its older artifact in history: that is the commit being
+    rolled back, never one a person should release a hold of."""
+    cfg, store, mirror, repo, shas = v1
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
+    canary.finish(cfg, store, mirror, canary.Selection(repo, "build", shas[0], ""),
+                  passed(repo, shas[0], digest="sha256:" + "b" * 64), "2026-10-05")   # re-shipped, new artifact
+    _hold(store, repo, shas[0], "soak", "2026-10-05")
+    with pytest.raises(ReleaseError) as e:
+        channels.plan_rollback(cfg, store, repo, "canary", from_commit=shas[0])
+    assert "skipped" not in str(e.value) and "canary-release-hold" not in str(e.value)
+
+
+def test_with_nothing_skipped_the_error_never_advises_releasing_a_hold(v1):
+    cfg, store, mirror, repo, shas = v1
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
+    with pytest.raises(ReleaseError) as e:
+        channels.plan_rollback(cfg, store, repo, "canary", from_commit=shas[0])
+    assert "canary-release-hold" not in str(e.value) and "skipped" not in str(e.value)
+
+
+def test_a_landed_rollback_onto_this_commit_is_not_its_rollback(v1, monkeypatch):
+    """Only a rollback that moved the channel off this commit counts as this soak's."""
+    from types import SimpleNamespace
+    cfg, store, mirror, repo, shas = v1
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
+    ship(cfg, store, mirror, repo, shas[1], "2026-10-05")
+    ship(cfg, store, mirror, repo, shas[2], "2026-10-06")
+    fake = SimpleNamespace(kind="rollback", from_commit=shas[1], to_commit=shas[1], key="k")
+    monkeypatch.setattr(store, "op", lambda key: fake)
+    got = soak.finish_soak(cfg, store, mirror, repo, shas[1], "2026-10-05",
+                           soak_doc(repo, shas[1], rounds(cfg, repo, bad={1})))
+    assert got["outcome"] == "failed" and not got["rolled_back"]
+
+
+def test_the_failed_rollback_alert_gives_its_own_advice(v1, monkeypatch):
+    cfg, store, mirror, repo, shas = v1
+    ship(cfg, store, mirror, repo, shas[0], "2026-10-04")
+    def boom(*a, **k):
+        raise ReleaseError("the executor App could not write")
+    monkeypatch.setattr(channels, "apply", boom)
+    events = []
+    soak.finish_soak(cfg, store, mirror, repo, shas[0], "2026-10-04",
+                     soak_doc(repo, shas[0], rounds(cfg, repo, bad={1})), events=events)
+    body = next(e["body"] for e in events if e["kind"] == "failed-rollback")
+    assert "If either says there is no previous value" in body and "canary-release-hold" in body

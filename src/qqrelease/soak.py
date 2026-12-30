@@ -170,7 +170,10 @@ def _rollback_failed_text(repo: str, commit: str, detail: str, error: str, names
     return (f"The soak of {commit[:12]} failed ({detail}) and moving channels/canary back failed: {error}. "
             f"channels/canary still names {names[:12]}.\n\nRoll it back: rerun this run's failed jobs "
             f"(soak-finish tries the rollback again), or run the channel-rollback workflow with repo {repo}, "
-            f"channel canary and from {commit}.")
+            f"channel canary and from {commit}. If either says there is no previous value, every earlier "
+            f"canary was rolled back from or failed its own soak: ship a fixed commit (once lkgr moves, the "
+            f"next canary replaces it), or release an earlier good commit's hold with the canary-release-hold "
+            f"workflow and roll back again.")
 
 
 def _untested(repo: str, commit: str, date: str, run_url: str, detail: str) -> dict:
@@ -434,8 +437,8 @@ def resume(store: Store, repo: str, reason: str, opens: int, actor: str = "local
 
 
 def verdict(store: Store, repo: str, commit: str, days: int = 400) -> dict | None:
-    """The newest soak verdict recorded for `commit` in the repo's canary records (any day, any ship
-    of the day), or None when it was never judged."""
+    """The soak verdict of the newest ship of `commit` in the repo's canary records, or None when that
+    ship was never judged (a re-ship with a new artifact is not judged by an older ship's soak)."""
     d = store.root / "canary" / repo / "runs"
     for p in sorted(d.glob("*.json"), reverse=True)[:days] if d.is_dir() else []:
         try:
@@ -445,8 +448,6 @@ def verdict(store: Store, repo: str, commit: str, days: int = 400) -> dict | Non
             continue
         if not where:
             continue
-        found = [rec] + [e for n in ("later", "earlier") for e in (rec.get(n) or []) if isinstance(e, dict)]
-        verdicts = [e["soak"] for e in found if e.get("commit") == commit and isinstance(e.get("soak"), dict)]
-        if verdicts:
-            return max(verdicts, key=lambda v: str(v.get("finished_at", "")))
+        entry = rec if where == "top" else rec[where][idx]
+        return entry["soak"] if isinstance(entry.get("soak"), dict) else None
     return None

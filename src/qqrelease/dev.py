@@ -25,7 +25,7 @@ from qqrelease.errors import ReleaseError
 from qqrelease.store import Store
 
 CHANNEL = "dev"
-DAYS_READ = 60          # canary run records read, newest first
+DAYS_READ = 400         # canary run records read, newest first (a canary can stay months)
 
 
 def _time(t: str) -> datetime:
