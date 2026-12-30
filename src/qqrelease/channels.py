@@ -173,9 +173,10 @@ def plan_rollback(cfg: dict, store: Store, repo: str, channel: str, reason: str 
         skipped = sorted({h["commit"][:12] for h in cur.history if h["commit"] != cur.commit and bad(h["commit"])})
         raise ReleaseError(
             f"{repo} {channel} has no previous value to roll back to"
-            + (f" (skipped, held after a failed soak: {', '.join(skipped)})" if skipped else "")
-            + ". Ship a fixed commit (lkgr moves on), or release an earlier commit's hold with the "
-            "canary-release-hold workflow and roll back again")
+            + (f" (skipped, held after a failed soak: {', '.join(skipped)}). Ship a fixed commit (lkgr "
+               "moves on), or release an earlier commit's hold with the canary-release-hold workflow "
+               "and roll back again" if skipped else
+               ": every earlier value was rolled back from. Ship a fixed commit (lkgr moves on)"))
     if not COMMIT.fullmatch(str(prev["commit"])) or not DIGEST.fullmatch(str(prev["digest"])):
         # Checked before the ref moves, not after: history written before these rules existed.
         raise ReleaseError(f"{repo} {channel}'s previous value {prev['commit']!r} {prev['digest']!r} is "
