@@ -1,0 +1,18 @@
+{
+  "actor": "https://github.com/quirq-ai/release/actions/runs/52925050247",
+  "applied_at": "",
+  "digest": "sha256:b0d4b302f22da8ad10ea75d8ce1e1c41abbad08e828b9b74b77e212f820efae3",
+  "error": "",
+  "from_commit": "7afd5031c40bf857c21599018a364035a3bef0a9",
+  "generation": 4,
+  "key": "0618c18f39ed08341e7550bf47addc5f",
+  "kind": "promote",
+  "mirror": "",
+  "reason": "daily canary 2026-12-31",
+  "recorded_at": "2026-12-31T08:03:36Z",
+  "ref": "channels/canary",
+  "repo": "innernet",
+  "schema": "qq-operation/1",
+  "state": "recorded",
+  "to_commit": "95ff9d30e4ef2372f910083d9458627945abd37f"
+}
