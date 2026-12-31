@@ -3,6 +3,23 @@
   "date": "2026-12-31",
   "digest": "sha256:db8d74da591f7431c05322a73d0bbd20766acdffacd3bd7614d70cb976eb6d1e",
   "finished_at": "2026-12-31T08:03:41Z",
+  "later": [
+    {
+      "commit": "1f4be05190507958d2a4ea4c287193f42b5035b5",
+      "date": "2026-12-31",
+      "digest": "",
+      "finished_at": "2026-12-31T14:30:41Z",
+      "operation": "",
+      "outcome": "noop",
+      "previous": "1f4be05190507958d2a4ea4c287193f42b5035b5",
+      "reason": "lkgr has not moved since the last canary (1f4be0519050)",
+      "repo": "xo-space",
+      "run_url": "https://github.com/quirq-ai/release/actions/runs/52982033741",
+      "schema": "qq-canary-run/1",
+      "stages": [],
+      "started_at": "2026-12-31T14:30:41Z"
+    }
+  ],
   "operation": "a6fb4acf305085068bea2c33b1290cc5",
   "outcome": "shipped",
   "previous": "03fc202f768c58488641f25b780a6f3470857b67",
